@@ -31,6 +31,8 @@ export interface TrendItem {
   intensity?: 1 | 2 | 3 | 4 | 5;
   emotionalIntensity?: 1 | 2 | 3 | 4 | 5;
   rewritePatterns?: string[];
+  zhCue?: RegExp;
+  periodSafe?: boolean;
 
   platforms?: string[];
   sources?: TrendSource[];
@@ -63,8 +65,11 @@ export interface CharacterRelationship {
   id: string;
   personA: string; // Tên nhân vật A (ví dụ: Lục Trầm hoặc A)
   personB: string; // Tên nhân vật B (ví dụ: Charlie hoặc B)
+  personAOriginal?: string;
+  personBOriginal?: string;
   aToB: string;    // A xưng hô với B (ví dụ: "tôi - cậu" hoặc "anh - em", "ta - ngươi")
   bToA?: string;   // B xưng hô ngược lại với A (ví dụ: "tôi - em" hoặc "tôi - anh")
+  reverseManuallyCleared?: boolean;
   context?: string; // Bối cảnh / Quan hệ (ví dụ: "Đồng nghiệp", "Bạn thân", "Cấp trên - cấp dưới", "Vợ chồng", "Kẻ thù")
   note?: string;   // Ghi chú thêm
   source?: "manual" | "auto";
@@ -77,8 +82,18 @@ export interface TranslateResponse {
   detectedCharacters?: CharacterName[];
   detectedHonorifics?: HonorificTerm[];
   detectedRelationships?: CharacterRelationship[];
+  detectedTerms?: StoryTerm[];
+  recentCharacters?: string[];
+  reviewStatus?: "checked" | "revised" | "incomplete";
+  reviewChanges?: TranslationChange[];
   storyInsight?: string;
   plotSummaryUpdate?: string;
+}
+
+export interface TranslationChange {
+  source: string;
+  before: string;
+  after: string;
 }
 
 export interface SlangWord {
@@ -132,6 +147,24 @@ export interface LiveTrendsResponse {
 
 export type ContentSafetyMode = "faithful" | "advertiser_safe";
 
+export const STORY_TERM_KINDS = {
+  place: "Địa danh",
+  school: "Trường học",
+  scene: "Cảnh / sự kiện",
+  organization: "Tổ chức",
+  system: "Hệ thống / cấp bậc",
+  item: "Vật phẩm / phần thưởng",
+  other: "Thuật ngữ"
+} as const;
+
+export interface StoryTerm {
+  original: string;
+  mapped: string;
+  kind: keyof typeof STORY_TERM_KINDS;
+  note?: string;
+  source?: "auto" | "manual";
+}
+
 export interface Story {
   id: string;
   name: string;
@@ -141,6 +174,8 @@ export interface Story {
   characters: CharacterName[];
   honorificTerms?: HonorificTerm[];
   characterRelationships?: CharacterRelationship[]; // Ma trận xưng hô Excel A xưng với B, B xưng với A
+  glossary?: StoryTerm[];
+  recentCharacters?: string[];
   storySummary?: string;
   storyLessons?: string[];
   lastLesson?: string;
@@ -176,6 +211,11 @@ export interface CharacterName {
   original: string;
   mapped: string;
   role?: string;
+  note?: string;
+  aliases?: string[];
+  thirdPerson?: string;
+  aliasesManuallyEdited?: boolean;
+  thirdPersonManuallyEdited?: boolean;
   source?: "auto" | "manual";
   manuallyEdited?: boolean;
   mappedManuallyEdited?: boolean;
@@ -212,14 +252,69 @@ export const KINSHIP_HONORIFIC_KEYWORDS = new Set([
 ]);
 
 export function isKinshipOrHonorificTerm(term: string): boolean {
-  if (!term) return false;
-  const clean = term.trim().toLowerCase().normalize("NFC").replace(/\s+/g, " ");
-  if (KINSHIP_HONORIFIC_KEYWORDS.has(clean)) return true;
-  // Kiểm tra trường hợp có tiền tố hoặc hậu tố xưng hô đơn thuần
-  for (const kw of KINSHIP_HONORIFIC_KEYWORDS) {
-    if (clean === kw) return true;
+  return KINSHIP_HONORIFIC_KEYWORDS.has(memoryKey(term));
+}
+
+export function memoryKey(value: string | undefined): string {
+  return typeof value === "string" ? value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ") : "";
+}
+
+export function mergeStoryTerms(existing: StoryTerm[], incoming: StoryTerm[]): StoryTerm[] {
+  const terms = new Map<string, StoryTerm>();
+  for (const entry of [...existing, ...incoming]) {
+    const key = memoryKey(entry?.original);
+    if (!key || isBarePronoun(entry.original) || !memoryKey(entry.mapped)) continue;
+    const saved = terms.get(key);
+    if (saved && (saved.source !== "auto" || entry.source === "auto")) continue;
+    terms.set(key, {
+      ...entry,
+      original: entry.original.trim(),
+      mapped: entry.mapped.trim(),
+      kind: Object.hasOwn(STORY_TERM_KINDS, entry.kind) ? entry.kind : "other",
+      note: typeof entry.note === "string" ? entry.note.trim() || undefined : undefined
+    });
   }
-  return false;
+  const result = [...terms.values()];
+  return result.length === existing.length && result.every((term, index) => {
+    const prior = existing[index];
+    return term.original === prior.original && term.mapped === prior.mapped && term.kind === prior.kind &&
+      term.note === prior.note && term.source === prior.source;
+  }) ? existing : result;
+}
+
+const BARE_PRONOUNS = new Set([
+  "我", "你", "您", "他", "她", "它", "咱", "俺", "本人", "自己", "大家", "对方", "對方",
+  "我们", "我們", "你们", "你們", "他们", "他們", "她们", "她們", "它们", "它們",
+  "tôi", "tui", "tớ", "mình", "cậu", "bạn", "ta", "ngươi", "anh", "chị", "em", "chàng", "nàng",
+  "hắn", "nó", "cô ấy", "anh ấy", "cậu ấy", "chàng ấy", "nàng ấy", "ả", "ả ta", "hắn ta", "họ"
+]);
+
+export function isBarePronoun(value: string): boolean {
+  return BARE_PRONOUNS.has(memoryKey(value));
+}
+
+export function normalizeAliases(values: string[] | undefined, original: string): string[] {
+  const used = new Set([memoryKey(original)]);
+  const aliases: string[] = [];
+  for (const value of Array.isArray(values) ? values : []) {
+    const key = memoryKey(value);
+    if (!key || used.has(key) || isBarePronoun(value) || isKinshipOrHonorificTerm(value)) continue;
+    used.add(key);
+    aliases.push(value.trim());
+  }
+  return aliases;
+}
+
+export function resolveCharacter(characters: CharacterName[], label: string): CharacterName | undefined {
+  const key = memoryKey(label);
+  if (!key) return;
+  const exact = characters.filter((character) => memoryKey(character?.original) === key);
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+  const matches = characters.filter((character) =>
+    memoryKey(character?.mapped) === key || (Array.isArray(character?.aliases) &&
+      character.aliases.some((alias) => memoryKey(alias) === key))
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function mergeDetectedHonorifics(
@@ -230,22 +325,18 @@ export function mergeDetectedHonorifics(
     return existingTerms || [];
   }
 
-  const normalize = (s: string) =>
-    (s || "").trim().toLowerCase().normalize("NFC").replace(/\s+/g, " ");
-
   const result = [...(existingTerms || [])];
 
   for (const det of detectedTerms) {
-    if (!det || !det.original || !det.original.trim()) continue;
-    const normOrig = normalize(det.original);
-    if (!normOrig) continue;
+    const normOrig = memoryKey(det?.original);
+    if (!normOrig || isBarePronoun(det.original) || !memoryKey(det.mapped)) continue;
 
     const existingIdx = result.findIndex(
-      (item) => normalize(item.original) === normOrig
+      (item) => memoryKey(item.original) === normOrig
     );
 
     if (existingIdx !== -1) {
-      if (det.mapped && det.mapped.trim() && !result[existingIdx].mapped) {
+      if (!result[existingIdx].mapped && result[existingIdx].source !== "manual") {
         result[existingIdx] = {
           ...result[existingIdx],
           mapped: det.mapped.trim()
@@ -254,14 +345,15 @@ export function mergeDetectedHonorifics(
     } else {
       result.push({
         original: det.original.trim(),
-        mapped: det.mapped?.trim() || det.original.trim(),
+        mapped: det.mapped.trim(),
         type: det.type || "kinship",
         source: "auto"
       });
     }
   }
 
-  return result;
+  return result.length === existingTerms.length && result.every((term, index) => term === existingTerms[index])
+    ? existingTerms : result;
 }
 
 export function mergeDetectedCharacters(
@@ -272,47 +364,38 @@ export function mergeDetectedCharacters(
     return existingCharacters;
   }
 
-  const normalize = (s: string) =>
-    (s || "").trim().toLowerCase().normalize("NFC").replace(/\s+/g, " ");
-
   const result = [...existingCharacters];
 
   for (const det of detectedCharacters) {
-    if (!det || !det.original || !det.original.trim()) continue;
+    const key = memoryKey(det?.original);
+    if (!key || isBarePronoun(det.original) || isKinshipOrHonorificTerm(det.original) ||
+        isBarePronoun(det.mapped) || isKinshipOrHonorificTerm(det.mapped)) continue;
+    const existing = result.find((item) => memoryKey(item.original) === key)
+      || resolveCharacter(result, det.original);
+    const aliases = normalizeAliases(det.aliases, existing?.original || det.original)
+      .filter((alias) => !result.some((item) => item !== existing &&
+        [item.original, item.mapped, ...(item.aliases || [])].some((name) => memoryKey(name) === memoryKey(alias))));
+    const thirdPerson = typeof det.thirdPerson === "string" ? det.thirdPerson.trim() : "";
 
-    // Lọc bỏ tuyệt đối từ xưng hô, thân tộc hoặc danh xưng ngôi 3 khỏi danh sách tên nhân vật
-    if (isKinshipOrHonorificTerm(det.original) || isKinshipOrHonorificTerm(det.mapped)) {
-      continue;
-    }
-
-    const normDetOrig = normalize(det.original);
-    if (!normDetOrig) continue;
-
-    const existingIdx = result.findIndex(
-      (item) => normalize(item.original) === normDetOrig
-    );
-
-    if (existingIdx !== -1) {
-      const existing = result[existingIdx];
-      const isMappedLocked = existing.mappedManuallyEdited === true;
+    if (existing) {
+      const existingIdx = result.indexOf(existing);
+      const isMappedLocked = existing.mappedManuallyEdited === true || existing.source === "manual";
       const isRoleLocked = existing.roleManuallyEdited === true;
 
-      // 1. Mapped name updating rules
-      let updatedMapped = cleanNameOrPronoun(existing.mapped);
+      let updatedMapped = existing.mapped;
       if (!isMappedLocked) {
         if (
           !existing.mapped ||
           existing.mapped.trim() === "" ||
-          normalize(existing.mapped) === normalize(existing.original)
+          memoryKey(existing.mapped) === memoryKey(existing.original)
         ) {
           if (det.mapped && det.mapped.trim()) {
-            updatedMapped = cleanNameOrPronoun(det.mapped.trim());
+            updatedMapped = det.mapped.trim();
           }
         }
       }
 
-      // 2. Role updating rules
-      let updatedRole = sanitizeVietnameseNote(existing.role) || existing.role || "Chưa rõ";
+      let updatedRole = existing.role;
       if (!isRoleLocked) {
         const existingRoleTrim = (existing.role || "").trim();
         const detectedRoleClean = sanitizeVietnameseNote(det.role);
@@ -331,20 +414,29 @@ export function mergeDetectedCharacters(
         }
       }
 
+      const updatedAliases = !existing.aliasesManuallyEdited && aliases.length
+        ? normalizeAliases([...(existing.aliases || []), ...aliases], existing.original) : existing.aliases;
+      const updatedThirdPerson = existing.thirdPersonManuallyEdited ? existing.thirdPerson : existing.thirdPerson || thirdPerson || undefined;
+      if (existing.mapped === updatedMapped && existing.role === updatedRole && existing.thirdPerson === updatedThirdPerson &&
+          (updatedAliases?.length || 0) === (existing.aliases?.length || 0)) continue;
       result[existingIdx] = {
         ...existing,
         mapped: updatedMapped,
         role: updatedRole,
+        aliases: updatedAliases,
+        thirdPerson: updatedThirdPerson
       };
     } else {
       const newOrig = det.original.trim();
-      const newMapped = cleanNameOrPronoun(det.mapped?.trim() || newOrig);
+      const newMapped = det.mapped?.trim() || newOrig;
       const newRole = sanitizeVietnameseNote(det.role) || "Chưa rõ";
 
       result.push({
         original: newOrig,
         mapped: newMapped,
         role: newRole,
+        aliases: aliases.length ? aliases : undefined,
+        thirdPerson: thirdPerson || undefined,
         source: "auto",
         manuallyEdited: false,
         mappedManuallyEdited: false,
@@ -353,7 +445,8 @@ export function mergeDetectedCharacters(
     }
   }
 
-  return result;
+  return result.length === existingCharacters.length && result.every((item, index) => item === existingCharacters[index])
+    ? existingCharacters : result;
 }
 
 // Hàm chuẩn hóa và chuyển đổi các từ ghi chú / vai trò / bối cảnh tiếng Anh sang Tiếng Việt chuẩn
@@ -467,12 +560,28 @@ export function cleanNameOrPronoun(text: string | undefined): string {
 
 // Tạo khóa chuẩn hóa 2 chiều không phân biệt thứ tự (A ↔ B)
 export function getCanonicalPairKey(personA: string, personB: string): string {
-  const a = cleanNameOrPronoun(personA).toLowerCase();
-  const b = cleanNameOrPronoun(personB).toLowerCase();
-  return a < b ? `${a}#_#${b}` : `${b}#_#${a}`;
+  const a = memoryKey(personA);
+  const b = memoryKey(personB);
+  return JSON.stringify(a < b ? [a, b] : [b, a]);
 }
 
-// Hàm lọc trùng lặp và hợp nhất thông minh 2 chiều giữa danh sách các cặp quan hệ
+export function resolveRelationshipCharacters(
+  relationships: CharacterRelationship[],
+  characters: CharacterName[]
+): CharacterRelationship[] {
+  return relationships.filter((relationship) => memoryKey(relationship?.personA) && memoryKey(relationship?.personB)).map((relationship) => {
+    const a = resolveCharacter(characters, relationship.personAOriginal || relationship.personA);
+    const b = resolveCharacter(characters, relationship.personBOriginal || relationship.personB);
+    return {
+      ...relationship,
+      personA: a?.mapped || relationship.personA,
+      personB: b?.mapped || relationship.personB,
+      personAOriginal: a?.original || relationship.personAOriginal,
+      personBOriginal: b?.original || relationship.personBOriginal
+    };
+  });
+}
+
 export function deduplicateRelationships(list: CharacterRelationship[]): {
   deduped: CharacterRelationship[];
   mergedCount: number;
@@ -485,59 +594,40 @@ export function deduplicateRelationships(list: CharacterRelationship[]): {
   let mergedCount = 0;
 
   for (const item of list) {
-    if (!item.personA?.trim() || !item.personB?.trim() || !item.aToB?.trim()) continue;
-    const a = cleanNameOrPronoun(item.personA);
-    const b = cleanNameOrPronoun(item.personB);
-    const aToBClean = cleanNameOrPronoun(item.aToB);
-    const bToAClean = item.bToA ? cleanNameOrPronoun(item.bToA) : undefined;
+    if (!memoryKey(item?.personA) || !memoryKey(item?.personB) || !memoryKey(item?.aToB)) continue;
+    const a = item.personAOriginal || item.personA;
+    const b = item.personBOriginal || item.personB;
+    if (memoryKey(a) === memoryKey(b)) continue;
+
     const pairKey = getCanonicalPairKey(a, b);
-    const cleanContext = sanitizeVietnameseNote(item.context);
-    const cleanNote = sanitizeVietnameseNote(item.note);
+    const current = {
+      ...item,
+      personA: item.personA.trim(),
+      personB: item.personB.trim(),
+      aToB: item.aToB.trim(),
+      bToA: item.bToA?.trim() || undefined,
+      context: item.context?.trim() || undefined,
+      note: item.note?.trim() || undefined
+    };
+    const existing = map.get(pairKey);
+    if (!existing) {
+      map.set(pairKey, current);
+      continue;
+    }
 
-    if (map.has(pairKey)) {
-      mergedCount++;
-      const existing = map.get(pairKey)!;
-      const isSameDirection = existing.personA.trim().toLowerCase() === a.toLowerCase();
-
-      if (isSameDirection) {
-        // Cùng chiều A -> B: lấy thông tin đầy đủ nhất
-        map.set(pairKey, {
-          ...existing,
-          personA: a,
-          personB: b,
-          aToB: aToBClean || existing.aToB,
-          bToA: bToAClean || existing.bToA,
-          context: cleanContext || existing.context,
-          note: existing.note
-            ? (cleanNote && !existing.note.includes(cleanNote) ? `${existing.note}; ${cleanNote}` : existing.note)
-            : cleanNote
-        });
-      } else {
-        // Ngược chiều: item có personA = B, personB = A
-        // Nghĩa là: item.aToB chính là B xưng với A!
-        // Còn item.bToA chính là A xưng với B!
-        const unifiedBToA = existing.bToA || aToBClean;
-        const unifiedAToB = existing.aToB || bToAClean;
-
-        map.set(pairKey, {
-          ...existing,
-          aToB: unifiedAToB,
-          bToA: unifiedBToA,
-          context: cleanContext || existing.context,
-          note: existing.note
-            ? (cleanNote && !existing.note.includes(cleanNote) ? `${existing.note}; ${cleanNote}` : existing.note)
-            : cleanNote
-        });
-      }
+    mergedCount++;
+    const preferred = existing.source === "auto" && current.source !== "auto" ? current : existing;
+    const other = preferred === existing ? current : existing;
+    const sameDirection = memoryKey(preferred.personAOriginal || preferred.personA) === memoryKey(other.personAOriginal || other.personA);
+    const reverse = preferred.bToA || (preferred.reverseManuallyCleared ? undefined : sameDirection ? other.bToA : other.aToB);
+    if (preferred.source !== "auto" && other.source === "auto") {
+      map.set(pairKey, reverse === preferred.bToA ? preferred : { ...preferred, bToA: reverse });
     } else {
       map.set(pairKey, {
-        ...item,
-        personA: a,
-        personB: b,
-        aToB: aToBClean,
-        bToA: bToAClean,
-        context: cleanContext || item.context,
-        note: cleanNote || item.note
+        ...preferred,
+        bToA: reverse,
+        context: preferred.context || other.context,
+        note: preferred.note || other.note
       });
     }
   }
@@ -548,10 +638,14 @@ export function deduplicateRelationships(list: CharacterRelationship[]): {
 // Hàm gộp các quan hệ xưng hô phát hiện tự động vào danh sách quan hệ hiện có (chống trùng lặp 2 chiều)
 export function mergeDetectedRelationships(
   existing: CharacterRelationship[],
-  detected: CharacterRelationship[]
+  detected: CharacterRelationship[],
+  characters: CharacterName[] = []
 ): CharacterRelationship[] {
-  if (!Array.isArray(detected) || detected.length === 0) return deduplicateRelationships(existing).deduped;
-  const combined = [...existing, ...detected];
-  return deduplicateRelationships(combined).deduped;
+  if (!detected?.length) return existing;
+  const combined = resolveRelationshipCharacters([...existing, ...detected], characters);
+  const { deduped } = deduplicateRelationships(combined);
+  const keys = ["id", "personA", "personB", "personAOriginal", "personBOriginal", "aToB", "bToA", "reverseManuallyCleared", "context", "note", "source"] as const;
+  return deduped.length === existing.length &&
+    deduped.every((row, index) => keys.every((key) => row[key] === existing[index][key])) ? existing : deduped;
 }
 

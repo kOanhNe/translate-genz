@@ -32,8 +32,8 @@ export const STYLE_DEFINITIONS = [
   },
   {
     id: "genz",
-    name: "Cợt Nhả & Bắt Trend Gen Z 🇻🇳",
-    desc: "Giữ 100% nghĩa gốc nhưng lời thoại nảy, đanh đá, dí dỏm, mỉa sắc sảo và bắt trend Gen Z / TikTok / Threads đúng nơi đúng lúc.",
+    name: "Tự nhiên + slang Việt",
+    desc: "Dịch đúng nghĩa, dễ hiểu rồi dùng slang Việt ở lời thoại thực sự phù hợp.",
     color: "from-purple-500 via-pink-500 to-rose-600",
     badge: "Cợt nhả có duyên · Bắt trend"
   },

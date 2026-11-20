@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { CharacterName } from "../types";
+import React, { useMemo, useState } from "react";
+import { CharacterName, memoryKey } from "../types";
 import { Sparkles, Merge, Check, X, ArrowRight, Zap, Layers, Undo2 } from "lucide-react";
 
 export interface CharacterMergeSuggestion {
@@ -13,7 +13,7 @@ export interface CharacterMergeSuggestion {
 }
 
 function normalizeStr(s: string): string {
-  return (s || "").trim().toLowerCase().normalize("NFC");
+  return memoryKey(s);
 }
 
 function stripPunctuationAndSpaces(s: string): string {
@@ -21,23 +21,21 @@ function stripPunctuationAndSpaces(s: string): string {
 }
 
 function levenshtein(a: string, b: string): number {
-  const m = a.length, n = b.length;
-  if (m === 0) return n;
-  if (n === 0) return m;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost
-      );
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0];
+    row[0] = i;
+    let minimum = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j];
+      row[j] = Math.min(above + 1, row[j - 1] + 1, diagonal + Number(a[i - 1] !== b[j - 1]));
+      diagonal = above;
+      minimum = Math.min(minimum, row[j]);
     }
+    if (minimum > 2) return 3;
   }
-  return dp[m][n];
+  return row[b.length];
 }
 
 export function detectMergeSuggestions(
@@ -46,6 +44,12 @@ export function detectMergeSuggestions(
 ): CharacterMergeSuggestion[] {
   const suggestions: CharacterMergeSuggestion[] = [];
   const len = characterNames.length;
+  const indexed = characterNames.map((person) => ({
+    original: normalizeStr(person.original),
+    mapped: normalizeStr(person.mapped),
+    stripped: stripPunctuationAndSpaces(person.original),
+    aliases: new Set((person.aliases || []).map(normalizeStr))
+  }));
 
   for (let i = 0; i < len; i++) {
     for (let j = i + 1; j < len; j++) {
@@ -54,10 +58,12 @@ export function detectMergeSuggestions(
 
       if (!charA.original || !charB.original) continue;
 
-      const normOrigA = normalizeStr(charA.original);
-      const normOrigB = normalizeStr(charB.original);
-      const normMappedA = normalizeStr(charA.mapped);
-      const normMappedB = normalizeStr(charB.mapped);
+      const a = indexed[i];
+      const b = indexed[j];
+      const normOrigA = a.original;
+      const normOrigB = b.original;
+      const normMappedA = a.mapped;
+      const normMappedB = b.mapped;
 
       const pairId = [normOrigA, normOrigB].sort().join("::");
       if (dismissedPairIds.has(pairId)) continue;
@@ -73,10 +79,12 @@ export function detectMergeSuggestions(
         matchScore = 100;
       }
       // 2. Stripped punctuation/spaces match
-      else if (
-        stripPunctuationAndSpaces(charA.original) === stripPunctuationAndSpaces(charB.original) &&
-        stripPunctuationAndSpaces(charA.original).length > 0
-      ) {
+      else if (a.aliases.has(normOrigB) || b.aliases.has(normOrigA)) {
+        matched = true;
+        reason = "Tên gốc đã được lưu làm biệt danh của nhân vật kia";
+        matchScore = 98;
+      }
+      else if (a.stripped === b.stripped && a.stripped.length > 0) {
         matched = true;
         reason = "Tên gốc tương đồng khi bỏ dấu câu & khoảng trắng";
         matchScore = 95;
@@ -93,7 +101,7 @@ export function detectMergeSuggestions(
         const minLen = Math.min(normOrigA.length, normOrigB.length);
         const maxLen = Math.max(normOrigA.length, normOrigB.length);
 
-        if (maxLen >= 2 && dist === 1) {
+        if (maxLen >= 3 && dist === 1) {
           matched = true;
           reason = `Tên gốc chỉ khác nhau 1 ký tự (${charA.original} ↔ ${charB.original})`;
           matchScore = 85;
@@ -149,6 +157,7 @@ interface Props {
   onUndo?: () => void;
   canUndo?: boolean;
   lastMergeDesc?: string | null;
+  showEmpty?: boolean;
 }
 
 export const CharacterMergeSuggestions: React.FC<Props> = ({
@@ -158,14 +167,18 @@ export const CharacterMergeSuggestions: React.FC<Props> = ({
   onUndo,
   canUndo = false,
   lastMergeDesc = null,
+  showEmpty = false,
 }) => {
   const [dismissedPairIds, setDismissedPairIds] = useState<Set<string>>(new Set());
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
 
-  const suggestions = detectMergeSuggestions(characterNames, dismissedPairIds);
+  const suggestions = useMemo(() => detectMergeSuggestions(characterNames, dismissedPairIds), [characterNames, dismissedPairIds]);
 
   if (suggestions.length === 0) {
-    return null;
+    return showEmpty ? <div className="py-3 text-sm text-slate-300">
+      <p>Chưa thấy tên nào cần kiểm tra.</p>
+      {canUndo && <button type="button" className="underline" onClick={onUndo}>Hoàn tác lần gộp vừa rồi</button>}
+    </div> : null;
   }
 
   const handleDismiss = (id: string) => {
@@ -200,6 +213,7 @@ export const CharacterMergeSuggestions: React.FC<Props> = ({
       });
 
       processedOriginals.add(sug.charB.original);
+      processedOriginals.add(sug.charA.original);
     }
 
     if (mergeOps.length > 0) {

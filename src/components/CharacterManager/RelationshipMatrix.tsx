@@ -20,6 +20,8 @@ import {
   CharacterName,
   getCanonicalPairKey,
   deduplicateRelationships,
+  memoryKey,
+  resolveCharacter,
   sanitizeVietnameseNote,
   cleanNameOrPronoun
 } from "../../types";
@@ -95,9 +97,12 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
   // Check if current personA & personB in the inline form already exists (either A->B or B->A)
   const existingPairConflict = useMemo(() => {
     if (!personA.trim() || !personB.trim()) return null;
-    const targetKey = getCanonicalPairKey(personA, personB);
-    return relationships.find(r => getCanonicalPairKey(r.personA, r.personB) === targetKey) || null;
-  }, [personA, personB, relationships]);
+    const targetKey = getCanonicalPairKey(
+      resolveCharacter(characterNames, personA)?.original || personA,
+      resolveCharacter(characterNames, personB)?.original || personB
+    );
+    return relationships.find(r => getCanonicalPairKey(r.personAOriginal || r.personA, r.personBOriginal || r.personB) === targetKey) || null;
+  }, [characterNames, personA, personB, relationships]);
 
   // Canonical deduplicated relationships list
   const canonicalRelationships = useMemo(() => {
@@ -157,27 +162,29 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
 
   const handleAddRelationship = () => {
     if (!personA.trim() || !personB.trim() || !aToB.trim()) return;
-    const a = cleanNameOrPronoun(personA);
-    const b = cleanNameOrPronoun(personB);
-    if (a.toLowerCase() === b.toLowerCase()) {
+    const characterA = resolveCharacter(characterNames, personA);
+    const characterB = resolveCharacter(characterNames, personB);
+    const a = characterA?.mapped || personA.trim();
+    const b = characterB?.mapped || personB.trim();
+    if (memoryKey(characterA?.original || a) === memoryKey(characterB?.original || b)) {
       alert("Nhân vật A và Nhân vật B không được trùng tên nhau!");
       return;
     }
 
-    const a2b = cleanNameOrPronoun(aToB);
-    const b2a = bToA.trim() ? cleanNameOrPronoun(bToA) : undefined;
+    const a2b = aToB.trim();
+    const b2a = bToA.trim() || undefined;
     const cleanCtx = sanitizeVietnameseNote(context) || undefined;
     const cleanNt = sanitizeVietnameseNote(note) || undefined;
-    const targetKey = getCanonicalPairKey(a, b);
+    const targetKey = getCanonicalPairKey(characterA?.original || a, characterB?.original || b);
 
     // If already exists, update the existing row instead of adding a duplicate row!
     const existingIndex = relationships.findIndex(
-      r => getCanonicalPairKey(r.personA, r.personB) === targetKey
+      r => getCanonicalPairKey(r.personAOriginal || r.personA, r.personBOriginal || r.personB) === targetKey
     );
 
     if (existingIndex >= 0) {
       const existing = relationships[existingIndex];
-      const isSameDir = cleanNameOrPronoun(existing.personA).toLowerCase() === a.toLowerCase();
+      const isSameDir = memoryKey(existing.personAOriginal || existing.personA) === memoryKey(characterA?.original || a);
       const updatedList = [...relationships];
 
       if (isSameDir) {
@@ -188,7 +195,8 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
           aToB: a2b,
           bToA: b2a || existing.bToA,
           context: cleanCtx || existing.context,
-          note: cleanNt || existing.note
+          note: cleanNt || existing.note,
+          source: "manual"
         };
       } else {
         // Reverse dir: personA is B, personB is A
@@ -197,7 +205,8 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
           bToA: a2b,
           aToB: b2a || existing.aToB,
           context: cleanCtx || existing.context,
-          note: cleanNt || existing.note
+          note: cleanNt || existing.note,
+          source: "manual"
         };
       }
 
@@ -209,6 +218,8 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
         id: `rel-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         personA: a,
         personB: b,
+        personAOriginal: characterA?.original,
+        personBOriginal: characterB?.original,
         aToB: a2b,
         bToA: b2a,
         context: cleanCtx,
@@ -241,16 +252,30 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
 
   const handleSaveEdit = (id: string) => {
     if (!editPersonA.trim() || !editPersonB.trim() || !editAToB.trim()) return;
+    const previous = relationships.find((relationship) => relationship.id === id);
+    if (!previous) return;
+    const originalA = memoryKey(editPersonA) === memoryKey(previous.personA)
+      ? previous.personAOriginal : resolveCharacter(characterNames, editPersonA)?.original;
+    const originalB = memoryKey(editPersonB) === memoryKey(previous.personB)
+      ? previous.personBOriginal : resolveCharacter(characterNames, editPersonB)?.original;
+    if (memoryKey(originalA || editPersonA) === memoryKey(originalB || editPersonB)) {
+      alert("Nhân vật A và B phải là hai người khác nhau.");
+      return;
+    }
     const updated = relationships.map(r => {
       if (r.id === id) {
         return {
           ...r,
-          personA: cleanNameOrPronoun(editPersonA),
-          personB: cleanNameOrPronoun(editPersonB),
-          aToB: cleanNameOrPronoun(editAToB),
-          bToA: editBToA.trim() ? cleanNameOrPronoun(editBToA) : undefined,
+          personA: editPersonA.trim(),
+          personB: editPersonB.trim(),
+          personAOriginal: originalA,
+          personBOriginal: originalB,
+          aToB: editAToB.trim(),
+          bToA: editBToA.trim() || undefined,
+          reverseManuallyCleared: !editBToA.trim() && Boolean(r.bToA || r.reverseManuallyCleared) || undefined,
           context: sanitizeVietnameseNote(editContext) || undefined,
-          note: sanitizeVietnameseNote(editNote) || undefined
+          note: sanitizeVietnameseNote(editNote) || undefined,
+          source: "manual" as const
         };
       }
       return r;
@@ -273,12 +298,14 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
 
   const handleSwapRoles = (id: string) => {
     const updated = relationships.map(r => {
-      if (r.id === id) {
+      if (r.id === id && r.bToA) {
         return {
           ...r,
           personA: r.personB,
           personB: r.personA,
-          aToB: r.bToA || r.aToB,
+          personAOriginal: r.personBOriginal,
+          personBOriginal: r.personAOriginal,
+          aToB: r.bToA,
           bToA: r.aToB
         };
       }
@@ -906,8 +933,9 @@ export const RelationshipMatrix: React.FC<RelationshipMatrixProps> = ({
                         <div className="flex items-center justify-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
                           <button
                             type="button"
+                            disabled={!rel.bToA}
                             onClick={() => handleSwapRoles(rel.id)}
-                            className="p-1 text-slate-400 hover:text-amber-400 rounded hover:bg-slate-900 transition-colors cursor-pointer"
+                            className="p-1 text-slate-400 enabled:hover:text-amber-400 rounded enabled:hover:bg-slate-900 transition-colors disabled:opacity-30"
                             title="Đảo chiều người nói A ↔ B"
                           >
                             <ArrowRightLeft className="w-3.5 h-3.5" />

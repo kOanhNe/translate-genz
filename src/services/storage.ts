@@ -1,5 +1,5 @@
 import localforage from "localforage";
-import { Story, CharacterName, sanitizeVietnameseNote, deduplicateRelationships, cleanNameOrPronoun } from "../types";
+import { Story, CharacterName, sanitizeVietnameseNote, deduplicateRelationships, memoryKey, normalizeAliases, resolveRelationshipCharacters, mergeStoryTerms } from "../types";
 
 // Configure localforage instance with IndexedDB primary driver
 localforage.config({
@@ -10,15 +10,20 @@ localforage.config({
 
 export function normalizeStoryData(stories: Story[]): Story[] {
   if (!Array.isArray(stories)) return [];
-  return stories.map(s => ({
-    ...s,
-    characters: (s.characters || []).map(c => ({
-      ...c,
-      mapped: cleanNameOrPronoun(c.mapped) || c.mapped,
-      role: sanitizeVietnameseNote(c.role) || c.role || "Chưa rõ"
-    })),
-    characterRelationships: deduplicateRelationships(s.characterRelationships || []).deduped
-  }));
+  return stories.map((story) => {
+    const characters = (story.characters || []).filter((character) => memoryKey(character?.original)).map((character) => ({
+      ...character,
+      aliases: normalizeAliases(character.aliases, character.original),
+      thirdPerson: typeof character.thirdPerson === "string" ? character.thirdPerson.trim() || undefined : undefined
+    }));
+    const relationships = resolveRelationshipCharacters(story.characterRelationships || [], characters);
+    return {
+      ...story, characters,
+      characterRelationships: deduplicateRelationships(relationships).deduped,
+      glossary: mergeStoryTerms([], Array.isArray(story.glossary) ? story.glossary : []),
+      recentCharacters: Array.isArray(story.recentCharacters) ? [...new Set(story.recentCharacters.filter(memoryKey))].slice(0, 6) : []
+    };
+  });
 }
 
 export const DEFAULT_STORIES: Story[] = [
@@ -128,22 +133,13 @@ export async function loadStoriesFromStorage(): Promise<Story[]> {
 export async function saveStoriesToStorage(stories: Story[]): Promise<void> {
   try {
     await localforage.setItem("novelStories", stories);
-    
-    // Save backup if has characters
-    const totalChars = stories.reduce((acc, s) => acc + (s.characters?.length || 0), 0);
-    if (totalChars > 0) {
-      await localforage.setItem("novelStories_backup", stories);
-    }
-
-    // Safe mirror to localStorage with QuotaExceededError protection
-    try {
-      localStorage.setItem("novelStories", JSON.stringify(stories));
-    } catch {
-      // Ignored: LocalStorage quota exceeded, safely relying on IndexedDB
-    }
   } catch (error) {
     console.error("Lỗi khi lưu danh sách truyện vào IndexedDB:", error);
   }
+}
+
+export async function saveStoriesBackup(stories: Story[]): Promise<void> {
+  await localforage.setItem("novelStories_backup", stories);
 }
 
 export async function loadActiveStoryIdFromStorage(): Promise<string> {
@@ -174,11 +170,11 @@ export async function getStoriesBackup(): Promise<Story[] | null> {
   try {
     const backup = await localforage.getItem<Story[]>("novelStories_backup");
     if (backup && Array.isArray(backup) && backup.length > 0) {
-      return backup;
+      return normalizeStoryData(backup);
     }
     const legacy = localStorage.getItem("novelStories_backup");
     if (legacy) {
-      return JSON.parse(legacy);
+      return normalizeStoryData(JSON.parse(legacy));
     }
   } catch (e) {
     console.warn("Could not retrieve backup:", e);

@@ -4,12 +4,12 @@ export interface TranslationShortcutsOptions {
   onTranslate?: () => void;
   onStopTranslate?: () => void;
   onCopy?: () => void;
-  onSwap?: () => void;
   onFocusInput?: () => void;
   onFocusCharacterInput?: () => void;
   onClearSource?: () => void;
   onCycleStyle?: () => void;
   onToggleShortcutsModal?: () => void;
+  onCloseShortcutsModal?: () => void;
   canTranslate?: boolean;
   isTranslating?: boolean;
 }
@@ -18,17 +18,24 @@ export function useTranslationShortcuts({
   onTranslate,
   onStopTranslate,
   onCopy,
-  onSwap,
   onFocusInput,
   onFocusCharacterInput,
   onClearSource,
   onCycleStyle,
   onToggleShortcutsModal,
+  onCloseShortcutsModal,
   canTranslate = true,
   isTranslating = false
 }: TranslationShortcutsOptions) {
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.repeat || e.defaultPrevented) return;
+      if (e.key === "Escape" && onCloseShortcutsModal) {
+        e.preventDefault();
+        onCloseShortcutsModal();
+        return;
+      }
+
       // 0. Escape: Stop translation immediately if translating
       if (e.key === "Escape" && isTranslating && onStopTranslate) {
         e.preventDefault();
@@ -37,7 +44,7 @@ export function useTranslationShortcuts({
       }
 
       // 1. Ctrl + Enter: Translate AI Premium
-      if (e.ctrlKey && e.key === "Enter") {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         if (canTranslate && onTranslate) {
           onTranslate();
@@ -49,13 +56,6 @@ export function useTranslationShortcuts({
       if (e.altKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
         onCopy?.();
-        return;
-      }
-
-      // 3. Alt + S: Swap languages
-      if (e.altKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        onSwap?.();
         return;
       }
 
@@ -103,12 +103,12 @@ export function useTranslationShortcuts({
     onTranslate,
     onStopTranslate,
     onCopy,
-    onSwap,
     onFocusInput,
     onFocusCharacterInput,
     onClearSource,
     onCycleStyle,
     onToggleShortcutsModal,
+    onCloseShortcutsModal,
     canTranslate,
     isTranslating
   ]);

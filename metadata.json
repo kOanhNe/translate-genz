@@ -1,6 +1,6 @@
 {
-  "name": "Dịch Thuật Chuyên Nghiệp & Bắt Trend",
-  "description": "Hệ thống dịch thuật song ngữ chuyên nghiệp, hỗ trợ đa văn phong kết hợp giải nghĩa hot trend, từ lóng Gen Z tại Việt Nam bằng trí tuệ nhân tạo Gemini AI.",
+  "name": "Dịch Trung → Việt | Translate Gen Z",
+  "description": "Dịch văn bản, truyện và phụ đề từ tiếng Trung sang tiếng Việt với bộ nhớ tên nhân vật và xưng hô.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

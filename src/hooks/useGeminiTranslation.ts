@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, Dispatch, SetStateAction } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import {
   StyleType,
   TrendIntensity,
@@ -7,28 +7,25 @@ import {
   CharacterName,
   HonorificTerm,
   CharacterRelationship,
-  mergeDetectedCharacters,
-  mergeDetectedHonorifics,
-  mergeDetectedRelationships,
-  isKinshipOrHonorificTerm
+  StoryTerm,
+  TranslateResponse
 } from "../types";
+import type { DetectedTranslationMemory } from "../translationMemory";
 
 export interface UseGeminiTranslationParams {
   sourceText: string;
-  sourceLang: string;
-  targetLang: string;
+  includeInsights: boolean;
+  reviewTranslation: boolean;
+  updateStoryMemory: boolean;
   translationStyle: StyleType;
   novelGenre: "none" | "auto" | "modern" | "ancient" | "beast" | "abo" | "nien_dai";
   novelPronoun: string;
   customNovelPronoun: string;
   characterNames: CharacterName[];
-  setCharacterNames?: Dispatch<SetStateAction<CharacterName[]>>;
   honorificTerms?: HonorificTerm[];
-  setHonorificTerms?: Dispatch<SetStateAction<HonorificTerm[]>>;
-  onHonorificTermsUpdate?: (terms: HonorificTerm[]) => void;
   characterRelationships?: CharacterRelationship[];
-  setCharacterRelationships?: Dispatch<SetStateAction<CharacterRelationship[]>>;
-  onRelationshipsUpdate?: (relationships: CharacterRelationship[]) => void;
+  glossary: StoryTerm[];
+  recentCharacters: string[];
   storySummary?: string;
   storyName?: string;
   onStoryMemoryUpdate?: (update: { plotSummaryUpdate?: string; storyInsight?: string }) => void;
@@ -39,26 +36,24 @@ export interface UseGeminiTranslationParams {
   enableTtsEmotionTags: boolean;
   enableStoryNarration: boolean;
   bypassCensorship: boolean;
-  autoSaveDetectedCharacters?: boolean;
+  onDetectedMemory?: (detected: DetectedTranslationMemory) => void;
   onAddApiLog?: (endpoint: string, status: number | string, message: string, type: "success" | "warn" | "error") => void;
 }
 
 export function useGeminiTranslation({
   sourceText,
-  sourceLang,
-  targetLang,
+  includeInsights,
+  reviewTranslation,
+  updateStoryMemory,
   translationStyle,
   novelGenre,
   novelPronoun,
   customNovelPronoun,
   characterNames,
-  setCharacterNames,
   honorificTerms = [],
-  setHonorificTerms,
-  onHonorificTermsUpdate,
   characterRelationships = [],
-  setCharacterRelationships,
-  onRelationshipsUpdate,
+  glossary,
+  recentCharacters,
   storySummary = "",
   storyName = "",
   onStoryMemoryUpdate,
@@ -69,26 +64,26 @@ export function useGeminiTranslation({
   enableTtsEmotionTags,
   enableStoryNarration,
   bypassCensorship,
-  autoSaveDetectedCharacters = true,
+  onDetectedMemory,
   onAddApiLog
 }: UseGeminiTranslationParams) {
   const [translatedText, setTranslatedText] = useState("");
+  const [reviewStatus, setReviewStatus] = useState<TranslateResponse["reviewStatus"]>();
+  const [reviewChanges, setReviewChanges] = useState<NonNullable<TranslateResponse["reviewChanges"]>>([]);
   const [translationExplanation, setTranslationExplanation] = useState("");
   const [storyInsight, setStoryInsight] = useState("");
   const [translateLoading, setTranslateLoading] = useState(false);
   const [translateError, setTranslateError] = useState("");
   const [isQuotaExhausted, setIsQuotaExhausted] = useState(false);
   const [retryCountdown, setRetryCountdown] = useState(0);
-  const [maxRetryCountdown, setMaxRetryCountdown] = useState(5);
   const [detectedCharacters, setDetectedCharacters] = useState<CharacterName[]>([]);
   const [detectedHonorifics, setDetectedHonorifics] = useState<HonorificTerm[]>([]);
   const [detectedRelationships, setDetectedRelationships] = useState<CharacterRelationship[]>([]);
+  const [detectedTerms, setDetectedTerms] = useState<StoryTerm[]>([]);
 
   const autoRetryAttemptedRef = useRef(false);
   const handleTranslateRef = useRef<() => void>(() => {});
   const abortControllerRef = useRef<AbortController | null>(null);
-  const translateLoadingRef = useRef(false);
-  translateLoadingRef.current = translateLoading;
 
   const logApi = useCallback(
     (endpoint: string, status: number | string, message: string, type: "success" | "warn" | "error") => {
@@ -97,17 +92,34 @@ export function useGeminiTranslation({
     [onAddApiLog]
   );
 
-  const handleStopTranslate = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
+  const cancelTranslation = useCallback(() => {
+    const active = abortControllerRef.current;
+    abortControllerRef.current = null;
+    active?.abort();
     setTranslateLoading(false);
     setIsQuotaExhausted(false);
     setRetryCountdown(0);
+  }, []);
+
+  useEffect(() => () => abortControllerRef.current?.abort(), []);
+
+  const resetTranslation = useCallback(() => {
+    cancelTranslation();
+    setTranslatedText("");
+    setTranslationExplanation("");
+    setStoryInsight("");
+    setTranslateError("");
+    setDetectedCharacters([]);
+    setDetectedHonorifics([]);
+    setDetectedRelationships([]);
+    setDetectedTerms([]);
+  }, [cancelTranslation]);
+
+  const handleStopTranslate = useCallback(() => {
+    cancelTranslation();
     logApi("/api/translate", "ABORT", "Đã dừng tiến trình dịch thuật theo yêu cầu của người dùng", "warn");
     setTranslateError("Đã dừng quá trình dịch thuật theo yêu cầu.");
-  }, [logApi]);
+  }, [cancelTranslation, logApi]);
 
   const startRetryTimer = useCallback((seconds?: number) => {
     if (autoRetryAttemptedRef.current) {
@@ -121,7 +133,6 @@ export function useGeminiTranslation({
     setIsQuotaExhausted(true);
     const count = seconds && seconds > 0 ? Math.min(seconds, 60) : 5;
     setRetryCountdown(count);
-    setMaxRetryCountdown(count);
   }, [logApi]);
 
   const handleTranslate = useCallback(async (options?: { forceRetry?: boolean }) => {
@@ -130,7 +141,7 @@ export function useGeminiTranslation({
     }
     if (!sourceText.trim()) return;
 
-    if (translateLoadingRef.current && !options?.forceRetry) {
+    if (abortControllerRef.current && !options?.forceRetry) {
       return;
     }
 
@@ -156,14 +167,19 @@ export function useGeminiTranslation({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: sourceText,
-          sourceLang,
-          targetLang,
+          sourceLang: "zh",
+          targetLang: "vi",
+          includeInsights,
+          reviewTranslation,
+          updateStoryMemory,
           style: translationStyle,
           novelGenre,
           novelPronoun: novelPronoun === "custom" ? customNovelPronoun : novelPronoun,
           characterNames,
           honorificTerms,
           characterRelationships,
+          glossary,
+          recentCharacters,
           storySummary,
           storyName,
           humanMode,
@@ -177,6 +193,7 @@ export function useGeminiTranslation({
       });
 
       const data = await response.json();
+      if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errText = String(data.error || "");
       const isDailyExhausted =
         errText.includes("1,500 lượt/ngày") ||
@@ -218,8 +235,10 @@ export function useGeminiTranslation({
       }
 
       if (data.status === "success") {
-        logApi("/api/translate", 200, "Translated successfully", "success");
+        logApi("/api/translate", 200, data.cached ? "Dùng lại bản dịch đã có" : "Đã dịch sang tiếng Việt", "success");
         setTranslatedText(data.translatedText);
+        setReviewStatus(data.reviewStatus);
+        setReviewChanges(Array.isArray(data.reviewChanges) ? data.reviewChanges : []);
         setTranslationExplanation(data.explanation);
 
         if (data.storyInsight) {
@@ -234,120 +253,25 @@ export function useGeminiTranslation({
           });
         }
 
-        const batchDetectedChars: CharacterName[] = [];
-        const batchHonorifics: HonorificTerm[] = [];
-        const seenChars = new Set<string>();
-        const seenHonors = new Set<string>();
-
-        // Auto-save & save to detected characters list (strictly excluding honorific / kinship words)
-        if (data.detectedCharacters && Array.isArray(data.detectedCharacters)) {
-          data.detectedCharacters.forEach((det: CharacterName) => {
-            if (det && det.original && det.original.trim()) {
-              const orig = det.original.trim();
-              const mapped = (det.mapped || "").trim();
-
-              // Nếu là từ xưng hô, thân tộc hoặc danh xưng ngôi 3 -> tự động chuyển sang Bảng Danh Xưng
-              if (isKinshipOrHonorificTerm(orig) || isKinshipOrHonorificTerm(mapped)) {
-                const k = orig.toLowerCase();
-                if (!seenHonors.has(k)) {
-                  seenHonors.add(k);
-                  batchHonorifics.push({
-                    original: orig,
-                    mapped: mapped || orig,
-                    type: "kinship",
-                    source: "auto"
-                  });
-                }
-                return;
-              }
-
-              const k = orig.toLowerCase();
-              if (!seenChars.has(k)) {
-                seenChars.add(k);
-                batchDetectedChars.push({
-                  original: orig,
-                  mapped: mapped || orig,
-                  role: det.role ? det.role.trim() : "Chưa rõ",
-                  source: "auto",
-                  manuallyEdited: false
-                });
-              }
-            }
-          });
-        }
-
-        // Process dedicated detectedHonorifics from API
-        if (data.detectedHonorifics && Array.isArray(data.detectedHonorifics)) {
-          data.detectedHonorifics.forEach((h: HonorificTerm) => {
-            if (h && h.original && h.original.trim()) {
-              const orig = h.original.trim();
-              const mapped = (h.mapped || orig).trim();
-              const k = orig.toLowerCase();
-              if (!seenHonors.has(k)) {
-                seenHonors.add(k);
-                batchHonorifics.push({
-                  original: orig,
-                  mapped: mapped,
-                  type: h.type || "kinship",
-                  source: "auto"
-                });
-              }
-            }
-          });
-        }
-
-        // Process dedicated detectedRelationships from API (Bảng quan hệ xưng hô đối thoại)
-        const batchRelationships: CharacterRelationship[] = [];
-        if (data.detectedRelationships && Array.isArray(data.detectedRelationships)) {
-          data.detectedRelationships.forEach((r: any) => {
-            if (r && r.personA && r.personB && r.aToB) {
-              batchRelationships.push({
-                id: `rel-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-                personA: r.personA.trim(),
-                personB: r.personB.trim(),
-                aToB: r.aToB.trim(),
-                bToA: r.bToA ? r.bToA.trim() : undefined,
-                context: r.context ? r.context.trim() : "Hội thoại",
-                source: "auto"
-              });
-            }
-          });
-        }
-
-        setDetectedCharacters(batchDetectedChars);
-        setDetectedHonorifics(batchHonorifics);
-        setDetectedRelationships(batchRelationships);
-
-        if (autoSaveDetectedCharacters && batchDetectedChars.length > 0 && setCharacterNames) {
-          setCharacterNames(prev => mergeDetectedCharacters(prev, batchDetectedChars));
-        }
-
-        if (autoSaveDetectedCharacters && batchHonorifics.length > 0 && setHonorificTerms) {
-          setHonorificTerms(prev => mergeDetectedHonorifics(prev, batchHonorifics));
-        }
-
-        if (batchHonorifics.length > 0) {
-          onHonorificTermsUpdate?.(batchHonorifics);
-        }
-
-        if (autoSaveDetectedCharacters && batchRelationships.length > 0 && setCharacterRelationships) {
-          setCharacterRelationships(prev => mergeDetectedRelationships(prev, batchRelationships));
-        }
-
-        if (batchRelationships.length > 0) {
-          onRelationshipsUpdate?.(batchRelationships);
-        }
+        const result: TranslateResponse = data;
+        const detected = {
+          detectedCharacters: Array.isArray(result.detectedCharacters) ? result.detectedCharacters : [],
+          detectedHonorifics: Array.isArray(result.detectedHonorifics) ? result.detectedHonorifics : [],
+          detectedRelationships: Array.isArray(result.detectedRelationships) ? result.detectedRelationships : [],
+          detectedTerms: Array.isArray(result.detectedTerms) ? result.detectedTerms : [],
+          recentCharacters: Array.isArray(result.recentCharacters) ? result.recentCharacters : []
+        };
+        setDetectedCharacters(detected.detectedCharacters);
+        setDetectedHonorifics(detected.detectedHonorifics);
+        setDetectedRelationships(detected.detectedRelationships);
+        setDetectedTerms(detected.detectedTerms);
+        onDetectedMemory?.(detected);
       } else {
         logApi("/api/translate", "FAIL", "Unknown response structure", "error");
         throw new Error("Không thể thực hiện bản dịch.");
       }
     } catch (err: any) {
-      if (err?.name === "AbortError" || controller.signal.aborted) {
-        logApi("/api/translate", "ABORT", "Đã dừng tiến trình dịch thuật theo yêu cầu", "warn");
-        setTranslateError("Đã dừng quá trình dịch thuật.");
-        setTranslateLoading(false);
-        return;
-      }
+      if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errMessage = err.message || "";
       const isHardQuota =
         errMessage.includes("Bạn đã vượt quá giới hạn") ||
@@ -386,27 +310,23 @@ export function useGeminiTranslation({
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
-      }
-      if (!quotaHit) {
-        setTranslateLoading(false);
+        if (!quotaHit) setTranslateLoading(false);
       }
     }
   }, [
     sourceText,
-    sourceLang,
-    targetLang,
+    includeInsights,
+    reviewTranslation,
+    updateStoryMemory,
     translationStyle,
     novelGenre,
     novelPronoun,
     customNovelPronoun,
     characterNames,
-    setCharacterNames,
     honorificTerms,
-    setHonorificTerms,
-    onHonorificTermsUpdate,
     characterRelationships,
-    setCharacterRelationships,
-    onRelationshipsUpdate,
+    glossary,
+    recentCharacters,
     storySummary,
     storyName,
     onStoryMemoryUpdate,
@@ -417,7 +337,7 @@ export function useGeminiTranslation({
     enableTtsEmotionTags,
     enableStoryNarration,
     bypassCensorship,
-    autoSaveDetectedCharacters,
+    onDetectedMemory,
     logApi,
     startRetryTimer
   ]);
@@ -453,26 +373,29 @@ export function useGeminiTranslation({
 
   return {
     translatedText,
+    reviewStatus,
+    reviewChanges,
     setTranslatedText,
     translationExplanation,
     setTranslationExplanation,
     storyInsight,
     setStoryInsight,
     translateLoading,
-    setTranslateLoading,
     translateError,
     setTranslateError,
     isQuotaExhausted,
     retryCountdown,
-    maxRetryCountdown,
     detectedCharacters,
     setDetectedCharacters,
     detectedHonorifics,
     setDetectedHonorifics,
     detectedRelationships,
     setDetectedRelationships,
+    detectedTerms,
+    setDetectedTerms,
     handleTranslate,
     handleStopTranslate,
-    handleImmediateRetry
+    handleImmediateRetry,
+    resetTranslation
   };
 }

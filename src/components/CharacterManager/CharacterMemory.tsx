@@ -27,18 +27,71 @@ import {
   Story,
   CharacterName,
   HonorificTerm,
+  StoryTerm,
   CharacterRelationship,
   mergeDetectedCharacters,
   mergeDetectedHonorifics,
   mergeDetectedRelationships,
+  isBarePronoun,
   isKinshipOrHonorificTerm,
+  memoryKey,
+  normalizeAliases,
   sanitizeVietnameseNote,
   deduplicateRelationships
 } from "../../types";
 import { CharacterMergeSuggestions } from "../CharacterMergeSuggestions";
 import { RelationshipMatrix } from "./RelationshipMatrix";
 import { UnifiedCharacterTable } from "./UnifiedCharacterTable";
-import { getStoriesBackup } from "../../services/storage";
+import { getStoriesBackup, normalizeStoryData, saveStoriesBackup } from "../../services/storage";
+import { StoryMemorySheet } from "./StoryMemorySheet";
+import type { DetectedTranslationMemory } from "../../translationMemory";
+
+function CharacterReferenceFields({ aliases, setAliases, thirdPerson, setThirdPerson }: {
+  aliases: string;
+  setAliases: (value: string) => void;
+  thirdPerson: string;
+  setThirdPerson: (value: string) => void;
+}) {
+  const inputClass = "w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100";
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <label className="block text-xs text-slate-300 space-y-1">
+        <span>Tên khác / biệt danh</span>
+        <input className={inputClass} value={aliases} onChange={(event) => setAliases(event.target.value)}
+          placeholder="Ví dụ: 阿沉, 陆总" />
+        <span className="block text-[11px] text-slate-400">Cách nhau bằng dấu phẩy</span>
+      </label>
+      <label className="block text-xs text-slate-300 space-y-1">
+        <span>Cách gọi ngôi ba</span>
+        <input className={inputClass} value={thirdPerson} onChange={(event) => setThirdPerson(event.target.value)}
+          placeholder="Ví dụ: anh ấy, nàng" />
+        <span className="block text-[11px] text-slate-400">Dùng khi lời kể nhắc đến nhân vật này</span>
+      </label>
+    </div>
+  );
+}
+
+function mergeConfirmedCharacter(kept: CharacterName, removed: CharacterName): CharacterName {
+  const reference = removed.thirdPersonManuallyEdited && !kept.thirdPersonManuallyEdited ? removed : kept;
+  return {
+    ...kept,
+    aliases: normalizeAliases([...(kept.aliases || []), removed.original, ...(removed.aliases || [])], kept.original),
+    thirdPerson: reference.thirdPersonManuallyEdited ? reference.thirdPerson : reference.thirdPerson || removed.thirdPerson,
+    thirdPersonManuallyEdited: reference.thirdPersonManuallyEdited,
+    aliasesManuallyEdited: kept.aliasesManuallyEdited || removed.aliasesManuallyEdited,
+    note: kept.note || removed.note
+  };
+}
+
+function applyCharacterMerge(people: CharacterName[], kept: CharacterName, removedOriginal: string): CharacterName[] {
+  const keepKey = memoryKey(kept.original);
+  const removeKey = memoryKey(removedOriginal);
+  const keepIndex = people.findIndex((person) => memoryKey(person.original) === keepKey);
+  const removeIndex = people.findIndex((person, index) => index !== keepIndex && memoryKey(person.original) === removeKey);
+  if (keepIndex < 0 || removeIndex < 0) return people;
+  const merged = mergeConfirmedCharacter(kept, people[removeIndex]);
+  return people.map((person, index) => index === keepIndex ? merged : person).filter((_, index) => index !== removeIndex);
+}
 
 export interface CharacterMemoryProps {
   stories: Story[];
@@ -63,6 +116,11 @@ export interface CharacterMemoryProps {
   setDetectedHonorifics?: React.Dispatch<React.SetStateAction<HonorificTerm[]>>;
   detectedRelationships?: CharacterRelationship[];
   setDetectedRelationships?: React.Dispatch<React.SetStateAction<CharacterRelationship[]>>;
+  glossary: StoryTerm[];
+  setGlossary: React.Dispatch<React.SetStateAction<StoryTerm[]>>;
+  detectedTerms: StoryTerm[];
+  setDetectedTerms: React.Dispatch<React.SetStateAction<StoryTerm[]>>;
+  onApplyMemory: (detected: DetectedTranslationMemory) => void;
   autoSaveDetectedCharacters: boolean;
   setAutoSaveDetectedCharacters: (val: boolean) => void;
   characterOriginalInputRef?: React.RefObject<HTMLInputElement | null>;
@@ -92,22 +150,33 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   setDetectedHonorifics,
   detectedRelationships = [],
   setDetectedRelationships,
+  glossary,
+  setGlossary,
+  detectedTerms,
+  setDetectedTerms,
+  onApplyMemory,
   autoSaveDetectedCharacters,
   setAutoSaveDetectedCharacters,
   characterOriginalInputRef,
   onAddApiLog
 }) => {
+  const [showSettings, setShowSettings] = useState(false);
+  const [showSimilarNames, setShowSimilarNames] = useState(false);
   const [newStoryName, setNewStoryName] = useState("");
   const [isEditingStoryName, setIsEditingStoryName] = useState(false);
   const [editingStoryNameVal, setEditingStoryNameVal] = useState("");
   const [newOriginalName, setNewOriginalName] = useState("");
   const [newMappedName, setNewMappedName] = useState("");
   const [newRoleName, setNewRoleName] = useState("");
+  const [newAliases, setNewAliases] = useState("");
+  const [newThirdPerson, setNewThirdPerson] = useState("");
   const [characterError, setCharacterError] = useState("");
 
   const [editingOriginal, setEditingOriginal] = useState<string | null>(null);
   const [editMappedName, setEditMappedName] = useState("");
   const [editRoleName, setEditRoleName] = useState("");
+  const [editAliases, setEditAliases] = useState("");
+  const [editThirdPerson, setEditThirdPerson] = useState("");
 
   // Sub-tab selection between Characters, Honorifics, Matrix, and Unified
   const [activeCategoryTab, setActiveCategoryTab] = useState<"characters" | "honorifics" | "matrix" | "unified">("characters");
@@ -158,6 +227,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   // Undo history stack for character merges
   const [characterMergeHistory, setCharacterMergeHistory] = useState<{
     snapshot: CharacterName[];
+    relationships: CharacterRelationship[];
     description: string;
     timestamp: number;
   }[]>([]);
@@ -172,11 +242,10 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
   const handleSaveRelationships = (newRels: CharacterRelationship[]) => {
     const cleaned = deduplicateRelationships(newRels).deduped;
-    setStories(prev =>
-      prev.map(s => (s.id === activeStoryId ? { ...s, characterRelationships: cleaned } : s))
-    );
     if (setCharacterRelationships) {
       setCharacterRelationships(cleaned);
+    } else {
+      setStories(prev => prev.map(s => s.id === activeStoryId ? { ...s, characterRelationships: cleaned } : s));
     }
   };
 
@@ -188,7 +257,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   }, [rawStoryRelationships.length, storyRelationships.length]);
 
   const handleApplyDetectedRelationships = (newDetected: CharacterRelationship[]) => {
-    const merged = mergeDetectedRelationships(storyRelationships, newDetected);
+    const merged = mergeDetectedRelationships(storyRelationships, newDetected, characterNames);
     handleSaveRelationships(merged);
     if (setDetectedRelationships) {
       setDetectedRelationships([]);
@@ -244,6 +313,10 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     if (!newHonorificOriginal.trim() || !newHonorificMapped.trim()) return;
     const origTrim = newHonorificOriginal.trim();
     const mappedTrim = newHonorificMapped.trim();
+    if (isBarePronoun(origTrim)) {
+      alert("Hãy đặt đại từ trong ô Cách gọi ngôi ba của từng nhân vật.");
+      return;
+    }
 
     const existing = activeStory?.honorificTerms || honorificTerms || [];
     if (existing.some(h => h.original.toLowerCase() === origTrim.toLowerCase())) {
@@ -294,7 +367,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
         return {
           ...h,
           mapped: editHonorificMapped.trim(),
-          type: editHonorificType
+          type: editHonorificType,
+          source: "manual" as const
         };
       }
       return h;
@@ -439,13 +513,9 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
       fileReader.onload = (event) => {
         try {
           const parsed = JSON.parse(event.target?.result as string);
-          if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].id && parsed[0].characters) {
-            setStories(parsed);
+          if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((story) => story?.id && Array.isArray(story.characters))) {
+            setStories(normalizeStoryData(parsed));
             setActiveStoryId(parsed[0].id);
-            setNovelGenre(parsed[0].genre || "auto");
-            setNovelPronoun(parsed[0].pronoun || "auto");
-            setCustomNovelPronoun(parsed[0].customPronoun || "");
-            setCharacterNames(parsed[0].characters || []);
             onAddApiLog("Phục Hồi", "IMPORT", `Đã nhập thành công ${parsed.length} bộ truyện vào cơ sở dữ liệu IndexedDB!`, "success");
             alert(`Đã nhập thành công ${parsed.length} bộ truyện từ file JSON!`);
           } else {
@@ -461,17 +531,35 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   const handleRestoreFromBackup = async () => {
     const backup = await getStoriesBackup();
     if (backup && Array.isArray(backup) && backup.length > 0) {
+      if (!window.confirm("Khôi phục bản sao sẽ thay hồ sơ truyện đang lưu. Bạn muốn tiếp tục?")) return;
       setStories(backup);
       setActiveStoryId(backup[0].id);
-      setNovelGenre(backup[0].genre || "auto");
-      setNovelPronoun(backup[0].pronoun || "auto");
-      setCustomNovelPronoun(backup[0].customPronoun || "");
-      setCharacterNames(backup[0].characters || []);
       onAddApiLog("Khôi Phục Tự Động", "RESTORE", "Đã khôi phục thành công từ bản sao lưu IndexedDB!", "success");
       alert("Đã khôi phục dữ liệu truyện từ bản sao lưu an toàn thành công!");
     } else {
       alert("Không tìm thấy bản sao lưu trước đó.");
     }
+  };
+
+  const handleBackup = async () => {
+    try {
+      await saveStoriesBackup(stories);
+      onAddApiLog("Bộ nhớ truyện", "BACKUP", "Đã lưu bản sao của các hồ sơ hiện tại.", "success");
+      alert("Đã tạo bản sao trong trình duyệt.");
+    } catch {
+      alert("Không tạo được bản sao. Bạn có thể xuất tệp JSON.");
+    }
+  };
+
+  const applyDetected = () => {
+    onApplyMemory({
+      detectedCharacters, detectedHonorifics, detectedRelationships, detectedTerms,
+      recentCharacters: detectedCharacters.map((character) => character.original).slice(0, 6)
+    });
+    setDetectedCharacters([]);
+    setDetectedHonorifics?.([]);
+    setDetectedRelationships?.([]);
+    setDetectedTerms([]);
   };
 
   const handleAddCharacterName = () => {
@@ -480,9 +568,11 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     const r = newRoleName.trim() || "Chưa rõ";
     if (!o || !m) return;
 
-    const exists = characterNames.some(
-      (item) => item.original.trim().toLowerCase() === o.toLowerCase()
-    );
+    if (isBarePronoun(o) || isKinshipOrHonorificTerm(o)) {
+      setCharacterError(isBarePronoun(o) ? "Hãy lưu đại từ ở ô Cách gọi ngôi ba của một nhân vật." : "Hãy lưu từ này trong bảng Xưng hô & danh xưng.");
+      return;
+    }
+    const exists = characterNames.some((item) => memoryKey(item.original) === memoryKey(o));
     if (exists) {
       setCharacterError(`Nhân vật "${o}" đã xuất hiện trong bộ nhớ rồi, không thể thêm trùng lặp nữa.`);
       setTimeout(() => setCharacterError(""), 5000);
@@ -491,10 +581,16 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
     setCharacterError("");
     const isRoleGiven = r !== "Chưa rõ";
+    const aliases = normalizeAliases(newAliases.split(/[,，、\n]/), o);
+    const thirdPerson = newThirdPerson.trim();
     setCharacterNames([...characterNames, {
       original: o,
       mapped: m,
       role: r,
+      aliases,
+      thirdPerson: thirdPerson || undefined,
+      aliasesManuallyEdited: aliases.length > 0,
+      thirdPersonManuallyEdited: Boolean(thirdPerson),
       source: "manual",
       manuallyEdited: true,
       mappedManuallyEdited: true,
@@ -503,6 +599,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     setNewOriginalName("");
     setNewMappedName("");
     setNewRoleName("");
+    setNewAliases("");
+    setNewThirdPerson("");
     onAddApiLog("Nhân Vật", "ADD", `Đã thêm nhân vật "${o}" → "${m}" (${r})`, "success");
   };
 
@@ -514,12 +612,16 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     setEditingOriginal(item.original);
     setEditMappedName(item.mapped);
     setEditRoleName(item.role || "");
+    setEditAliases(item.aliases?.join(", ") || "");
+    setEditThirdPerson(item.thirdPerson || "");
   };
 
   const handleSaveEditCharacter = (original: string) => {
     const m = editMappedName.trim();
     const r = editRoleName.trim() || "Chưa rõ";
     if (!m) return;
+    const aliases = normalizeAliases(editAliases.split(/[,，、\n]/), original);
+    const thirdPerson = editThirdPerson.trim() || undefined;
 
     setCharacterNames(characterNames.map(item => {
       if (item.original === original) {
@@ -530,6 +632,10 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
           original,
           mapped: m,
           role: r,
+          aliases,
+          thirdPerson,
+          aliasesManuallyEdited: item.aliasesManuallyEdited || aliases.join(", ") !== (item.aliases?.join(", ") || ""),
+          thirdPersonManuallyEdited: item.thirdPersonManuallyEdited || thirdPerson !== item.thirdPerson,
           source: "manual",
           manuallyEdited: true,
           mappedManuallyEdited: mappedChanged,
@@ -554,23 +660,14 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     setCharacterMergeHistory((prev) => [
       ...prev.slice(-9),
       {
-        snapshot: characterNames.map(c => ({ ...c })),
+        snapshot: characterNames,
+        relationships: storyRelationships,
         description: desc,
         timestamp: Date.now()
       }
     ]);
 
-    setCharacterNames((prev) => {
-      const normRemoved = removedOriginal.trim().toLowerCase();
-      const normKept = keptCharacter.original.trim().toLowerCase();
-      const filtered = prev.filter((item) => item.original.trim().toLowerCase() !== normRemoved);
-      return filtered.map((item) => {
-        if (item.original.trim().toLowerCase() === normKept) {
-          return keptCharacter;
-        }
-        return item;
-      });
-    });
+    setCharacterNames((prev) => applyCharacterMerge(prev, keptCharacter, removedOriginal));
 
     onAddApiLog(
       "Hợp nhất Nhân Vật",
@@ -585,27 +682,15 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     setCharacterMergeHistory((prev) => [
       ...prev.slice(-9),
       {
-        snapshot: characterNames.map(c => ({ ...c })),
+        snapshot: characterNames,
+        relationships: storyRelationships,
         description: desc,
         timestamp: Date.now()
       }
     ]);
 
-    setCharacterNames((prev) => {
-      let result = [...prev];
-      for (const merge of merges) {
-        const normRemoved = merge.removedOriginal.trim().toLowerCase();
-        const normKept = merge.keptCharacter.original.trim().toLowerCase();
-        result = result.filter((item) => item.original.trim().toLowerCase() !== normRemoved);
-        result = result.map((item) => {
-          if (item.original.trim().toLowerCase() === normKept) {
-            return merge.keptCharacter;
-          }
-          return item;
-        });
-      }
-      return result;
-    });
+    setCharacterNames((prev) => merges.reduce((current, merge) =>
+      applyCharacterMerge(current, merge.keptCharacter, merge.removedOriginal), prev));
 
     onAddApiLog(
       "Hợp nhất Hàng Loạt",
@@ -619,6 +704,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     if (characterMergeHistory.length === 0) return;
     const last = characterMergeHistory[characterMergeHistory.length - 1];
     setCharacterNames(last.snapshot);
+    handleSaveRelationships(last.relationships);
     setCharacterMergeHistory((prev) => prev.slice(0, prev.length - 1));
     onAddApiLog(
       "Hoàn Tác Nhân Vật",
@@ -630,6 +716,28 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
   return (
     <div className="space-y-4" id="character-memory-panel">
+      <StoryMemorySheet
+        stories={stories} activeStoryId={activeStoryId} setActiveStoryId={setActiveStoryId}
+        people={characterNames} relationships={storyRelationships} glossary={glossary}
+        setPeople={setCharacterNames}
+        setRelationships={setCharacterRelationships || ((action) => handleSaveRelationships(
+          typeof action === "function" ? action(storyRelationships) : action
+        ))}
+        setGlossary={setGlossary} autoSave={autoSaveDetectedCharacters} setAutoSave={setAutoSaveDetectedCharacters}
+        detectedCount={detectedCharacters.length + detectedHonorifics.length + detectedRelationships.length + detectedTerms.length}
+        onApplyDetected={applyDetected} originalInputRef={characterOriginalInputRef}
+      />
+
+      <details className="memory-fold" onToggle={(event) => setShowSimilarNames(event.currentTarget.open)}>
+        <summary>Phát hiện tên tương đồng</summary>
+        {showSimilarNames && <CharacterMergeSuggestions characterNames={characterNames} onMerge={handleMergeCharacter}
+          onMergeAll={handleMergeAllCharacters} onUndo={handleUndoCharacterMerge} canUndo={characterMergeHistory.length > 0}
+          lastMergeDesc={characterMergeHistory.at(-1)?.description} showEmpty />}
+      </details>
+
+      <details className="memory-fold" onToggle={(event) => setShowSettings(event.currentTarget.open)}>
+        <summary>Thiết lập hồ sơ, danh xưng và sao lưu</summary>
+        {showSettings && <div className="space-y-4 pt-4">
       {/* Novel Genre Selection Tabs */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
@@ -894,6 +1002,10 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   className="hidden"
                 />
               </label>
+              <button type="button" onClick={handleBackup}
+                className="px-2.5 py-1 bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-200 rounded text-[11px]">
+                Tạo bản sao
+              </button>
               <button
                 type="button"
                 onClick={handleRestoreFromBackup}
@@ -1244,18 +1356,19 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
           {activeCategoryTab === "characters" && (
             <div className="space-y-3 animate-fadeIn">
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                AI sẽ tự học và tra bảng tên nhân vật, đồng bộ tên riêng tương ứng theo từng bộ truyện riêng biệt. Lưu trữ IndexedDB không giới hạn dung lượng.
+                Mỗi truyện có bộ tên, biệt danh và ngôi ba riêng. AI dùng lại các cách gọi đã lưu trong những phần tiếp theo.
               </p>
 
               {/* Automatic Extract Switch config */}
               <div className="flex items-center justify-between bg-slate-950/40 border border-slate-900 px-3 py-2 rounded-lg">
                 <span className="text-[11px] text-slate-300 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                  Tự động lưu nhân vật & vai trò tìm được:
+                  Tự động lưu tên, ngôi ba và xưng hô tìm được
                 </span>
                 <label className="relative inline-flex items-center cursor-pointer select-none">
                   <input
                     type="checkbox"
+                    aria-label="Tự động lưu tên, ngôi ba và xưng hô"
                     checked={autoSaveDetectedCharacters}
                     onChange={(e) => setAutoSaveDetectedCharacters(e.target.checked)}
                     className="sr-only peer"
@@ -1269,7 +1382,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                 <div className="sm:col-span-12 md:col-span-3 space-y-1">
                   <span className="text-[10px] text-slate-400 font-medium block">Từ / Tên gốc:</span>
                   <input
-                    ref={characterOriginalInputRef}
                     type="text"
                     placeholder="Ví dụ: 陆沉"
                     value={newOriginalName}
@@ -1318,6 +1430,9 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   />
                 </div>
 
+                <div className="sm:col-span-12 md:col-span-10">
+                  <CharacterReferenceFields aliases={newAliases} setAliases={setNewAliases} thirdPerson={newThirdPerson} setThirdPerson={setNewThirdPerson} />
+                </div>
                 <div className="sm:col-span-12 md:col-span-2 flex items-end">
                   <button
                     type="button"
@@ -1422,6 +1537,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                             </div>
                           </div>
 
+                          <CharacterReferenceFields aliases={editAliases} setAliases={setEditAliases} thirdPerson={editThirdPerson} setThirdPerson={setEditThirdPerson} />
+
                           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-850">
                             <button
                               type="button"
@@ -1451,13 +1568,15 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                             {item.role && item.role !== "Chưa rõ" && (
                               <span className="text-[10px] text-emerald-400 font-medium">🎭 Vai trò: <span className="text-slate-350">{sanitizeVietnameseNote(item.role) || item.role}</span></span>
                             )}
+                            {!!item.aliases?.length && <span className="text-slate-300">Tên khác · {item.aliases.join(", ")}</span>}
+                            {item.thirdPerson && <span className="text-emerald-300">Ngôi ba · {item.thirdPerson}</span>}
                           </div>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleStartEditCharacter(item)}
                               className="text-slate-400 hover:text-purple-400 p-1.5 rounded hover:bg-slate-950/80 transition-all cursor-pointer"
-                              title="Chỉnh sửa vai trò / tên dịch"
+                              title="Sửa tên, vai trò và cách gọi"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -1505,7 +1624,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
                   <div className="flex flex-wrap gap-1.5">
                     {detectedCharacters.map((det) => {
-                      const alreadySaved = characterNames.some(c => c.original.toLowerCase() === det.original.toLowerCase());
+                      const alreadySaved = mergeDetectedCharacters(characterNames, [det]) === characterNames;
                       const cleanDetRole = sanitizeVietnameseNote(det.role) || det.role;
                       return (
                         <div key={det.original} className="inline-flex items-center gap-1 bg-slate-950/80 border border-slate-850 rounded px-2 py-1 text-[11px]">
@@ -1515,6 +1634,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                           {cleanDetRole && (
                             <span className="text-[9px] text-indigo-400 bg-indigo-950/50 px-1 rounded">({cleanDetRole})</span>
                           )}
+                          {det.thirdPerson && <span className="text-emerald-300">Ngôi ba · {det.thirdPerson}</span>}
+                          {!!det.aliases?.length && <span className="text-slate-300">{det.aliases.join(", ")}</span>}
                           {!alreadySaved && (
                             <button
                               type="button"
@@ -1805,6 +1926,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
           )}
         </div>
       </div>
+        </div>}
+      </details>
     </div>
   );
 });
