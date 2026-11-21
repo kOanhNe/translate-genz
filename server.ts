@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
+import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 import { CHINESE_IDIOMS } from "./src/idiomData.ts";
 import { NIEN_DAI_TRENDS } from "./src/nienDaiData.ts";
@@ -1842,15 +1843,15 @@ app.post("/api/translate", async (req, res) => {
 });
 
 async function startServer() {
-  const isHmrDisabled = process.env.DISABLE_HMR === "true";
+  const server = createServer(app);
 
   if (process.env.NODE_ENV !== "production" && !process.argv.includes("--production")) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: isHmrDisabled ? false : undefined,
-        watch: isHmrDisabled ? null : {},
+        port: PORT,
+        hmr: { server },
       },
       appType: "spa",
     });
@@ -1863,7 +1864,7 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, "0.0.0.0", () => {
+  server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server is running at http://0.0.0.0:${PORT}`);
   });
 
