@@ -6,6 +6,7 @@ import {
 import { STORY_NARRATION_PRESETS, TTS_EMOTION_TAGS, ZH_VI_NATURAL_TRANSLATION_GUIDE } from "../../data";
 import type { ContentSafetyMode, EmotionalIntensity, StyleType, TranslateResponse, TrendIntensity } from "../../types";
 import type { CharacterMemoryProps } from "../CharacterManager/CharacterMemory";
+import type { MemorySheet } from "../CharacterManager/StoryMemorySheet";
 
 const CharacterMemory = lazy(() => import("../CharacterManager/CharacterMemory").then(({ CharacterMemory }) => ({
   default: CharacterMemory
@@ -14,7 +15,7 @@ const CharacterMemory = lazy(() => import("../CharacterManager/CharacterMemory")
 const examples = ZH_VI_NATURAL_TRANSLATION_GUIDE.practiceList;
 const sample = examples[0].source + "\n他笑着问我：\"好久不见，你最近怎么样？\"";
 
-interface TranslationPanelProps extends CharacterMemoryProps {
+interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "onSheetChange"> {
   activeTab: "translate" | "memory";
   setActiveTab: (tab: "translate" | "memory") => void;
   ready: boolean;
@@ -70,6 +71,7 @@ export function TranslationPanel({
   setEnableStoryNarration, bypassCensorship, setBypassCensorship, sourceTextareaRef, ...memory
 }: TranslationPanelProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [memorySheet, setMemorySheet] = useState<MemorySheet>("people");
   const [toolsOpen, setToolsOpen] = useState(false);
   const [clipboardStatus, setClipboardStatus] = useState("");
   const [copied, setCopied] = useState(false);
@@ -149,7 +151,7 @@ export function TranslationPanel({
       {activeTab === "memory" ? (
         <div className="memory-workspace">
           <Suspense fallback={<p className="p-5 text-sm" role="status">Đang tải bộ nhớ truyện…</p>}>
-            {ready && <CharacterMemory key={memory.activeStoryId} {...memory} />}
+            {ready && <CharacterMemory key={memory.activeStoryId} {...memory} sheet={memorySheet} onSheetChange={setMemorySheet} />}
           </Suspense>
         </div>
       ) : (

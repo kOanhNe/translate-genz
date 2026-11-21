@@ -15,9 +15,20 @@ import {
   type CharacterName,
   type CharacterRelationship,
   type HonorificTerm,
+  type Story,
   type StoryTerm,
   type TranslateResponse
 } from "./types";
+
+export function replaceStoryCharacters(story: Story, characters: CharacterName[]): Story {
+  if (characters === story.characters) return story;
+  const linked = resolveRelationshipCharacters(story.characterRelationships || [], story.characters || []);
+  const characterRelationships = deduplicateRelationships(resolveRelationshipCharacters(linked, characters)).deduped;
+  const recentCharacters = [...new Set((story.recentCharacters || [])
+    .map((name) => resolveCharacter(characters, name)?.original)
+    .filter((name): name is string => Boolean(name)))];
+  return { ...story, characters, characterRelationships, recentCharacters };
+}
 
 export interface DetectedTranslationMemory {
   detectedCharacters: CharacterName[];

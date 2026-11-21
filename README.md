@@ -2,6 +2,8 @@
 
 Ứng dụng dịch tiếng Trung sang tiếng Việt cho văn bản, chương truyện và phụ đề. Gemini dịch theo ngữ cảnh, dùng lại tên nhân vật, xưng hô và thuật ngữ đã chốt trong từng bộ truyện. Văn phong **Tự nhiên + slang Việt** ưu tiên bản dịch đúng ý, dễ đọc rồi mới dùng tiếng lóng hoặc câu nói theo trend khi hợp giọng nhân vật.
 
+Cả **Bản dịch** và **Bộ nhớ truyện** dùng giao diện tối mặc định.
+
 ## Cài đặt
 
 Cần Git, Node.js **22.19.0 trở lên**, npm và một khóa Gemini API. Tạo khóa trong Google AI Studio. [Hướng dẫn của Google](https://ai.google.dev/gemini-api/docs/api-key)
@@ -46,6 +48,10 @@ npm start
 
 Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để giữ chất hài và khẩu ngữ ở những câu phù hợp. Bạn có thể chỉnh **Độ bắt trend** trong **Tùy chọn dịch**.
 
+### Trích chữ Trung từ video
+
+Dùng công cụ OCR trong [video-ocr-srt](video-ocr-srt/README.md) để khoanh vùng chữ xuất hiện trên khung hình và xuất tệp `.zh.srt` có mốc thời gian. Sau đó chọn **Mở tệp** trong Translate Gen Z để dịch phụ đề.
+
 ### Soát nghĩa với bản gốc
 
 **Soát nghĩa với bản gốc** bật mặc định. Sau khi dịch, Gemini nhận thêm một yêu cầu cho mỗi đoạn để đối chiếu bản nháp với nguyên văn. Lượt này tìm các lỗi như nhầm người nói, mất phủ định, sai số lượng, lược ý hoặc chèn slang làm đổi sắc thái.
@@ -64,13 +70,13 @@ Mở **Bộ nhớ truyện** và chọn hồ sơ đang dịch. Bảng có ba tra
 
 Ví dụ, Trần Uyên nói với Thiên Hạ **ta – nàng**, chiều ngược lại **ta – chàng**. Có thể lưu ngôi ba của Trần Uyên là `hắn / chàng ấy` và của Thiên Hạ là `nàng ấy`. Sửa cột ngôi ba trong bảng xưng hô sẽ cập nhật hồ sơ của người tương ứng.
 
-Khi bật **Tự lưu mục AI phát hiện**, ứng dụng bổ sung các mục có căn cứ sau mỗi lượt dịch. Các cách dịch và xưng hô đã sửa tay được ưu tiên. Dùng **Phát hiện tên tương đồng** để xem các tên nghi trùng trước khi gộp. Tên cũ được giữ làm biệt danh.
+Khi bật **Tự lưu mục AI phát hiện**, ứng dụng bổ sung các mục có căn cứ sau mỗi lượt dịch. Các cách dịch và xưng hô đã sửa tay được ưu tiên. Trong bảng **Nhân vật**, bấm nút cây bút trên dòng cần sửa hoặc bấm **Hợp nhất tên** để xem các cặp tên tương đồng. Tên gốc được gộp trở thành biệt danh và các cặp xưng hô chuyển về nhân vật được giữ. Dùng **Hoàn tác gộp** trước khi lưu thay đổi mới vào bảng Nhân vật hoặc Xưng hô.
 
 ### Lưu trữ, sao lưu và chuyển máy
 
 Hồ sơ chính nằm trong **IndexedDB của trình duyệt**. Dữ liệu cũ được đọc lại khi mở bản mới bằng cùng địa chỉ và cùng hồ sơ trình duyệt. `http://localhost:3000` và `http://127.0.0.1:3000` là hai vùng lưu riêng. Đổi cổng, đổi trình duyệt hoặc xóa dữ liệu trang cũng ảnh hưởng đến hồ sơ đang thấy.
 
-Trong **Bộ nhớ truyện → Thiết lập hồ sơ, danh xưng và sao lưu**:
+Các thao tác sao lưu nằm trong **Bộ nhớ truyện → Thiết lập hồ sơ và sao lưu**.
 
 - **Xuất File JSON** tải toàn bộ hồ sơ truyện xuống máy. Dùng file này khi cập nhật app, đổi cổng hoặc chuyển sang máy khác.
 - **Nhập File JSON** thay toàn bộ danh sách truyện hiện tại bằng dữ liệu trong file.

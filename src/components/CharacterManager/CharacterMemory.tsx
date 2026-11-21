@@ -1,14 +1,13 @@
 import React, { useState, useEffect } from "react";
 import {
-  Users,
   Plus,
   Pencil,
   Trash2,
   X,
   Check,
-  Undo2,
   Sparkles,
   BookOpen,
+  ChevronDown,
   FolderOpen,
   FileDown,
   Upload,
@@ -19,6 +18,7 @@ import {
   Copy,
   Save,
   RefreshCw,
+  Settings2,
   Tag,
   FileSpreadsheet,
   Layers
@@ -36,40 +36,14 @@ import {
   isKinshipOrHonorificTerm,
   memoryKey,
   normalizeAliases,
-  sanitizeVietnameseNote,
   deduplicateRelationships
 } from "../../types";
-import { CharacterMergeSuggestions } from "../CharacterMergeSuggestions";
+import type { CharacterMerge } from "../CharacterMergeSuggestions";
 import { RelationshipMatrix } from "./RelationshipMatrix";
 import { UnifiedCharacterTable } from "./UnifiedCharacterTable";
 import { getStoriesBackup, normalizeStoryData, saveStoriesBackup } from "../../services/storage";
-import { StoryMemorySheet } from "./StoryMemorySheet";
-import type { DetectedTranslationMemory } from "../../translationMemory";
-
-function CharacterReferenceFields({ aliases, setAliases, thirdPerson, setThirdPerson }: {
-  aliases: string;
-  setAliases: (value: string) => void;
-  thirdPerson: string;
-  setThirdPerson: (value: string) => void;
-}) {
-  const inputClass = "w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100";
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-      <label className="block text-xs text-slate-300 space-y-1">
-        <span>Tên khác / biệt danh</span>
-        <input className={inputClass} value={aliases} onChange={(event) => setAliases(event.target.value)}
-          placeholder="Ví dụ: 阿沉, 陆总" />
-        <span className="block text-[11px] text-slate-400">Cách nhau bằng dấu phẩy</span>
-      </label>
-      <label className="block text-xs text-slate-300 space-y-1">
-        <span>Cách gọi ngôi ba</span>
-        <input className={inputClass} value={thirdPerson} onChange={(event) => setThirdPerson(event.target.value)}
-          placeholder="Ví dụ: anh ấy, nàng" />
-        <span className="block text-[11px] text-slate-400">Dùng khi lời kể nhắc đến nhân vật này</span>
-      </label>
-    </div>
-  );
-}
+import { StoryMemorySheet, type MemorySheet } from "./StoryMemorySheet";
+import { replaceStoryCharacters, type DetectedTranslationMemory } from "../../translationMemory";
 
 function mergeConfirmedCharacter(kept: CharacterName, removed: CharacterName): CharacterName {
   const reference = removed.thirdPersonManuallyEdited && !kept.thirdPersonManuallyEdited ? removed : kept;
@@ -83,17 +57,35 @@ function mergeConfirmedCharacter(kept: CharacterName, removed: CharacterName): C
   };
 }
 
-function applyCharacterMerge(people: CharacterName[], kept: CharacterName, removedOriginal: string): CharacterName[] {
-  const keepKey = memoryKey(kept.original);
-  const removeKey = memoryKey(removedOriginal);
-  const keepIndex = people.findIndex((person) => memoryKey(person.original) === keepKey);
-  const removeIndex = people.findIndex((person, index) => index !== keepIndex && memoryKey(person.original) === removeKey);
-  if (keepIndex < 0 || removeIndex < 0) return people;
-  const merged = mergeConfirmedCharacter(kept, people[removeIndex]);
+function applyCharacterMerge(people: CharacterName[], { keep, remove, suggested }: CharacterMerge): CharacterName[] {
+  const keepIndex = people.indexOf(keep);
+  const removeIndex = people.indexOf(remove);
+  if (keepIndex < 0 || removeIndex < 0 || keepIndex === removeIndex) return people;
+  const kept = suggested ? {
+    ...keep, ...suggested, manuallyEdited: true,
+    mappedManuallyEdited: keep.mappedManuallyEdited || remove.mappedManuallyEdited,
+    roleManuallyEdited: keep.roleManuallyEdited || remove.roleManuallyEdited
+  } : keep;
+  const merged = mergeConfirmedCharacter(kept, remove);
   return people.map((person, index) => index === keepIndex ? merged : person).filter((_, index) => index !== removeIndex);
 }
 
+type CharacterRecords = Pick<Story, "characters" | "characterRelationships" | "recentCharacters">;
+
+function getCharacterRecords(story: Story): CharacterRecords {
+  const { characters, characterRelationships, recentCharacters } = story;
+  return { characters, characterRelationships, recentCharacters };
+}
+
+function sameCharacterRecords(story: Story, records: CharacterRecords) {
+  return story.characters === records.characters &&
+    story.characterRelationships === records.characterRelationships &&
+    story.recentCharacters === records.recentCharacters;
+}
+
 export interface CharacterMemoryProps {
+  sheet: MemorySheet;
+  onSheetChange: (sheet: MemorySheet) => void;
   stories: Story[];
   setStories: React.Dispatch<React.SetStateAction<Story[]>>;
   activeStoryId: string;
@@ -128,6 +120,8 @@ export interface CharacterMemoryProps {
 }
 
 export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
+  sheet,
+  onSheetChange,
   stories,
   setStories,
   activeStoryId,
@@ -161,25 +155,12 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   onAddApiLog
 }) => {
   const [showSettings, setShowSettings] = useState(false);
-  const [showSimilarNames, setShowSimilarNames] = useState(false);
+  const [showPlotMemory, setShowPlotMemory] = useState(false);
+  const [showAdvancedTables, setShowAdvancedTables] = useState(false);
   const [newStoryName, setNewStoryName] = useState("");
   const [isEditingStoryName, setIsEditingStoryName] = useState(false);
   const [editingStoryNameVal, setEditingStoryNameVal] = useState("");
-  const [newOriginalName, setNewOriginalName] = useState("");
-  const [newMappedName, setNewMappedName] = useState("");
-  const [newRoleName, setNewRoleName] = useState("");
-  const [newAliases, setNewAliases] = useState("");
-  const [newThirdPerson, setNewThirdPerson] = useState("");
-  const [characterError, setCharacterError] = useState("");
-
-  const [editingOriginal, setEditingOriginal] = useState<string | null>(null);
-  const [editMappedName, setEditMappedName] = useState("");
-  const [editRoleName, setEditRoleName] = useState("");
-  const [editAliases, setEditAliases] = useState("");
-  const [editThirdPerson, setEditThirdPerson] = useState("");
-
-  // Sub-tab selection between Characters, Honorifics, Matrix, and Unified
-  const [activeCategoryTab, setActiveCategoryTab] = useState<"characters" | "honorifics" | "matrix" | "unified">("characters");
+  const [activeCategoryTab, setActiveCategoryTab] = useState<"honorifics" | "matrix" | "unified">("honorifics");
 
   // Move single character to honorifics
   const handleMoveSingleCharToHonorific = (char: CharacterName) => {
@@ -226,14 +207,14 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
   // Undo history stack for character merges
   const [characterMergeHistory, setCharacterMergeHistory] = useState<{
-    snapshot: CharacterName[];
-    relationships: CharacterRelationship[];
-    description: string;
-    timestamp: number;
+    before: CharacterRecords;
+    after: CharacterRecords;
   }[]>([]);
 
   // Story Memory & Wisdom States
   const activeStory = React.useMemo(() => stories.find(s => s.id === activeStoryId) || stories[0], [stories, activeStoryId]);
+  const lastMerge = characterMergeHistory.at(-1);
+  const canUndoMerge = Boolean(lastMerge && activeStory && sameCharacterRecords(activeStory, lastMerge.after));
   const storyHonorifics = activeStory?.honorificTerms || honorificTerms || [];
   const rawStoryRelationships = activeStory?.characterRelationships || characterRelationships || [];
   const storyRelationships = React.useMemo(() => {
@@ -562,161 +543,46 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     setDetectedTerms([]);
   };
 
-  const handleAddCharacterName = () => {
-    const o = newOriginalName.trim();
-    const m = newMappedName.trim();
-    const r = newRoleName.trim() || "Chưa rõ";
-    if (!o || !m) return;
-
-    if (isBarePronoun(o) || isKinshipOrHonorificTerm(o)) {
-      setCharacterError(isBarePronoun(o) ? "Hãy lưu đại từ ở ô Cách gọi ngôi ba của một nhân vật." : "Hãy lưu từ này trong bảng Xưng hô & danh xưng.");
-      return;
-    }
-    const exists = characterNames.some((item) => memoryKey(item.original) === memoryKey(o));
-    if (exists) {
-      setCharacterError(`Nhân vật "${o}" đã xuất hiện trong bộ nhớ rồi, không thể thêm trùng lặp nữa.`);
-      setTimeout(() => setCharacterError(""), 5000);
-      return;
-    }
-
-    setCharacterError("");
-    const isRoleGiven = r !== "Chưa rõ";
-    const aliases = normalizeAliases(newAliases.split(/[,，、\n]/), o);
-    const thirdPerson = newThirdPerson.trim();
-    setCharacterNames([...characterNames, {
-      original: o,
-      mapped: m,
-      role: r,
-      aliases,
-      thirdPerson: thirdPerson || undefined,
-      aliasesManuallyEdited: aliases.length > 0,
-      thirdPersonManuallyEdited: Boolean(thirdPerson),
-      source: "manual",
-      manuallyEdited: true,
-      mappedManuallyEdited: true,
-      roleManuallyEdited: isRoleGiven
-    }]);
-    setNewOriginalName("");
-    setNewMappedName("");
-    setNewRoleName("");
-    setNewAliases("");
-    setNewThirdPerson("");
-    onAddApiLog("Nhân Vật", "ADD", `Đã thêm nhân vật "${o}" → "${m}" (${r})`, "success");
-  };
-
   const handleRemoveCharacterName = (originalValue: string) => {
     setCharacterNames(characterNames.filter((item) => item.original !== originalValue));
   };
 
-  const handleStartEditCharacter = (item: CharacterName) => {
-    setEditingOriginal(item.original);
-    setEditMappedName(item.mapped);
-    setEditRoleName(item.role || "");
-    setEditAliases(item.aliases?.join(", ") || "");
-    setEditThirdPerson(item.thirdPerson || "");
-  };
-
-  const handleSaveEditCharacter = (original: string) => {
-    const m = editMappedName.trim();
-    const r = editRoleName.trim() || "Chưa rõ";
-    if (!m) return;
-    const aliases = normalizeAliases(editAliases.split(/[,，、\n]/), original);
-    const thirdPerson = editThirdPerson.trim() || undefined;
-
-    setCharacterNames(characterNames.map(item => {
-      if (item.original === original) {
-        const mappedChanged = item.mapped !== m || item.mappedManuallyEdited === true;
-        const roleChanged = (item.role || "Chưa rõ") !== r || item.roleManuallyEdited === true;
-        return {
-          ...item,
-          original,
-          mapped: m,
-          role: r,
-          aliases,
-          thirdPerson,
-          aliasesManuallyEdited: item.aliasesManuallyEdited || aliases.join(", ") !== (item.aliases?.join(", ") || ""),
-          thirdPersonManuallyEdited: item.thirdPersonManuallyEdited || thirdPerson !== item.thirdPerson,
-          source: "manual",
-          manuallyEdited: true,
-          mappedManuallyEdited: mappedChanged,
-          roleManuallyEdited: roleChanged
-        };
-      }
-      return item;
-    }));
-    setEditingOriginal(null);
-    setEditMappedName("");
-    setEditRoleName("");
-  };
-
-  const handleCancelEditCharacter = () => {
-    setEditingOriginal(null);
-    setEditMappedName("");
-    setEditRoleName("");
-  };
-
-  const handleMergeCharacter = (keptCharacter: CharacterName, removedOriginal: string) => {
-    const desc = `Hợp nhất "${removedOriginal}" vào "${keptCharacter.original}" (Tên dịch: "${keptCharacter.mapped}")`;
+  const handleMergeCharacters = (merges: CharacterMerge[]) => {
+    if (activeStory?.id !== activeStoryId) return 0;
+    const characters = merges.reduce(applyCharacterMerge, activeStory.characters);
+    const count = activeStory.characters.length - characters.length;
+    if (!count) return 0;
+    const before = getCharacterRecords(activeStory);
+    const after = getCharacterRecords(replaceStoryCharacters(activeStory, characters));
+    setStories((current) => current.map((story) => story.id === activeStoryId && sameCharacterRecords(story, before)
+      ? { ...story, ...after }
+      : story));
     setCharacterMergeHistory((prev) => [
-      ...prev.slice(-9),
-      {
-        snapshot: characterNames,
-        relationships: storyRelationships,
-        description: desc,
-        timestamp: Date.now()
-      }
+      ...(canUndoMerge ? prev.slice(-9) : []),
+      { before, after }
     ]);
-
-    setCharacterNames((prev) => applyCharacterMerge(prev, keptCharacter, removedOriginal));
-
-    onAddApiLog(
-      "Hợp nhất Nhân Vật",
-      "CHARACTER_MEMORY",
-      `Đã hợp nhất "${removedOriginal}" vào "${keptCharacter.original}"`,
-      "success"
-    );
-  };
-
-  const handleMergeAllCharacters = (merges: { keptCharacter: CharacterName; removedOriginal: string }[]) => {
-    const desc = `Hợp nhất hàng loạt ${merges.length} cặp nhân vật`;
-    setCharacterMergeHistory((prev) => [
-      ...prev.slice(-9),
-      {
-        snapshot: characterNames,
-        relationships: storyRelationships,
-        description: desc,
-        timestamp: Date.now()
-      }
-    ]);
-
-    setCharacterNames((prev) => merges.reduce((current, merge) =>
-      applyCharacterMerge(current, merge.keptCharacter, merge.removedOriginal), prev));
-
-    onAddApiLog(
-      "Hợp nhất Hàng Loạt",
-      "CHARACTER_MEMORY",
-      `Đã tự động hợp nhất ${merges.length} cặp nhân vật trùng lặp!`,
-      "success"
-    );
+    onAddApiLog("Bộ nhớ truyện", "MERGE", `Đã hợp nhất ${count} cặp nhân vật.`, "success");
+    return count;
   };
 
   const handleUndoCharacterMerge = () => {
-    if (characterMergeHistory.length === 0) return;
-    const last = characterMergeHistory[characterMergeHistory.length - 1];
-    setCharacterNames(last.snapshot);
-    handleSaveRelationships(last.relationships);
+    if (!lastMerge || !canUndoMerge) return;
+    setStories((current) => current.map((story) => story.id === activeStoryId && sameCharacterRecords(story, lastMerge.after)
+      ? { ...story, ...lastMerge.before }
+      : story));
     setCharacterMergeHistory((prev) => prev.slice(0, prev.length - 1));
-    onAddApiLog(
-      "Hoàn Tác Nhân Vật",
-      "UNDO",
-      `Đã khôi phục lại danh sách nhân vật trước khi: ${last.description}`,
-      "success"
-    );
+    onAddApiLog("Bộ nhớ truyện", "UNDO", "Đã hoàn tác lần hợp nhất gần nhất.", "success");
+  };
+
+  const saveDetectedPerson = (person: CharacterName) => {
+    setCharacterNames((current) => mergeDetectedCharacters(current, [person]));
+    setDetectedCharacters((current) => current.filter((item) => item !== person));
   };
 
   return (
-    <div className="space-y-4" id="character-memory-panel">
+    <div className="memory-layout" id="character-memory-panel">
       <StoryMemorySheet
+        sheet={sheet} onSheetChange={onSheetChange}
         stories={stories} activeStoryId={activeStoryId} setActiveStoryId={setActiveStoryId}
         people={characterNames} relationships={storyRelationships} glossary={glossary}
         setPeople={setCharacterNames}
@@ -726,38 +592,25 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
         setGlossary={setGlossary} autoSave={autoSaveDetectedCharacters} setAutoSave={setAutoSaveDetectedCharacters}
         detectedCount={detectedCharacters.length + detectedHonorifics.length + detectedRelationships.length + detectedTerms.length}
         onApplyDetected={applyDetected} originalInputRef={characterOriginalInputRef}
+        detectedPeople={detectedCharacters} onSaveDetectedPerson={saveDetectedPerson}
+        onMergeCharacters={handleMergeCharacters} onUndoMerge={canUndoMerge ? handleUndoCharacterMerge : undefined}
       />
 
-      <details className="memory-fold" onToggle={(event) => setShowSimilarNames(event.currentTarget.open)}>
-        <summary>Phát hiện tên tương đồng</summary>
-        {showSimilarNames && <CharacterMergeSuggestions characterNames={characterNames} onMerge={handleMergeCharacter}
-          onMergeAll={handleMergeAllCharacters} onUndo={handleUndoCharacterMerge} canUndo={characterMergeHistory.length > 0}
-          lastMergeDesc={characterMergeHistory.at(-1)?.description} showEmpty />}
-      </details>
-
       <details className="memory-fold" onToggle={(event) => setShowSettings(event.currentTarget.open)}>
-        <summary>Thiết lập hồ sơ, danh xưng và sao lưu</summary>
-        {showSettings && <div className="space-y-4 pt-4">
+        <summary><Settings2 size={17} /> <span>Thiết lập hồ sơ và sao lưu</span> <ChevronDown size={16} /></summary>
+        {showSettings && <div className="memory-fold-content space-y-4">
       {/* Novel Genre Selection Tabs */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-pulse" />
-            Nhân Xưng Dịch Truyện (Xưng Hô) 📖
-          </span>
-          <span className="text-[10px] bg-indigo-950/40 text-indigo-300 border border-indigo-900 px-2 py-0.5 rounded uppercase font-bold tracking-wider">
-            Đặc quyền dịch Novel
-          </span>
-        </div>
+        <h3 className="memory-section-title">Thể loại và xưng hô mặc định</h3>
 
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-lg p-1 border border-slate-800/60 bg-slate-900/60">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-lg p-1 border border-memory-line bg-memory-soft">
           {[
-            { id: "auto", label: "Auto 🔮" },
-            { id: "modern", label: "Hiện đại 🏙️" },
-            { id: "ancient", label: "Cổ đại 🏯" },
-            { id: "nien_dai", label: "Niên đại 🕰️" },
-            { id: "beast", label: "Thú nhân 🐾" },
-            { id: "abo", label: "ABO 🧬" }
+            { id: "auto", label: "Tự động" },
+            { id: "modern", label: "Hiện đại" },
+            { id: "ancient", label: "Cổ đại" },
+            { id: "nien_dai", label: "Niên đại" },
+            { id: "beast", label: "Thú nhân" },
+            { id: "abo", label: "ABO" }
           ].map(genre => (
             <button
               key={genre.id}
@@ -766,11 +619,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                 setNovelGenre(genre.id as any);
                 setNovelPronoun("auto");
               }}
-              className={`py-1.5 text-[10px] sm:text-xs font-semibold rounded-md transition-all cursor-pointer ${
-                novelGenre === genre.id || (genre.id === "auto" && novelGenre === "none")
-                  ? "bg-purple-600 text-white shadow font-bold"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/30"
-              }`}
+              aria-pressed={novelGenre === genre.id || (genre.id === "auto" && novelGenre === "none")}
+              className="memory-choice"
             >
               {genre.label}
             </button>
@@ -779,9 +629,9 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
         {/* Pronoun Specific Options */}
         {novelGenre !== "none" && (
-          <div className="p-3 bg-slate-900/30 rounded-xl border border-slate-800/80 space-y-3.5 animate-fadeIn">
+          <div className="p-3 bg-memory-soft rounded-xl border border-memory-line space-y-3.5 animate-fadeIn">
             <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-400 font-medium block">
+              <label className="text-[11px] text-memory-muted font-medium block">
                 {novelGenre === "auto"
                   ? "🔮 Hệ thống tự tìm ngữ cảnh. Hoặc bạn có thể chỉ định cặp nhân xưng:"
                   : novelGenre === "modern"
@@ -800,8 +650,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   onClick={() => setNovelPronoun("auto")}
                   className={`px-2.5 py-1 text-xs rounded border transition-all cursor-pointer ${
                     novelPronoun === "auto"
-                      ? "bg-purple-950/80 text-purple-300 border-purple-500 font-bold"
-                      : "bg-slate-950/40 text-slate-400 border-slate-850 hover:border-slate-800 hover:text-slate-200"
+                      ? "bg-memory-tint text-memory-accent border-memory-accent font-bold"
+                      : "bg-memory-surface text-memory-muted border-memory-line hover:text-memory-ink"
                   }`}
                 >
                   🔮 Tự nhận diện ngữ cảnh
@@ -825,8 +675,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                     onClick={() => setNovelPronoun(pair)}
                     className={`px-2.5 py-1 text-xs rounded border transition-all cursor-pointer ${
                       novelPronoun === pair
-                        ? "bg-indigo-950/80 text-indigo-300 border-indigo-500 font-bold"
-                        : "bg-slate-950/40 text-slate-400 border-slate-850 hover:border-slate-800 hover:text-slate-200"
+                        ? "bg-memory-tint text-memory-accent border-memory-accent font-bold"
+                        : "bg-memory-surface text-memory-muted border-memory-line hover:text-memory-ink"
                     }`}
                   >
                     {pair}
@@ -840,8 +690,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   }}
                   className={`px-2.5 py-1 text-xs rounded border transition-all cursor-pointer ${
                     novelPronoun === "custom"
-                      ? "bg-indigo-950/80 text-indigo-300 border-indigo-500 font-bold"
-                      : "bg-slate-950/40 text-slate-400 border-slate-850 hover:border-slate-800 hover:text-slate-200"
+                      ? "bg-memory-tint text-memory-accent border-memory-accent font-bold"
+                      : "bg-memory-surface text-memory-muted border-memory-line hover:text-memory-ink"
                   }`}
                 >
                   ✍️ Tự định nghĩa...
@@ -850,8 +700,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
             </div>
 
             {novelPronoun === "custom" && (
-              <div className="pt-1.5 border-t border-slate-800/40 space-y-2">
-                <label className="text-[10px] text-indigo-400 uppercase tracking-wide font-extrabold block">
+              <div className="pt-1.5 border-t border-memory-line space-y-2">
+                <label className="text-[10px] text-memory-accent uppercase tracking-wide font-extrabold block">
                   Nhập nhân xưng tùy biến của bạn:
                 </label>
                 <div className="flex items-center gap-2">
@@ -860,7 +710,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                     placeholder="Ví dụ: ta - các hạ, bổn tôn - vãn bối..."
                     value={customNovelPronoun}
                     onChange={(e) => setCustomNovelPronoun(e.target.value)}
-                    className="flex-1 bg-slate-950 border border-slate-800 hover:border-slate-700/80 focus:border-purple-500 rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none transition-colors"
+                    className="flex-1 bg-memory-surface border border-memory-line focus:border-memory-accent rounded px-2.5 py-1.5 text-xs text-memory-ink outline-none transition-colors"
                   />
                 </div>
               </div>
@@ -870,25 +720,18 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
       </div>
 
       {/* Story Profile Management */}
-      <div className="pt-4 border-t border-slate-800/60 space-y-4">
-        <div className="bg-slate-900/50 p-3 rounded-xl border border-slate-800/80 space-y-3">
-          <div className="flex items-center justify-between">
-            <label className="text-[11px] text-purple-400 uppercase font-extrabold tracking-wider flex items-center gap-1">
-              <BookOpen className="w-3.5 h-3.5 text-purple-400" />
-              Đang mở bộ truyện:
-            </label>
-            <span className="text-[10px] text-emerald-400 font-mono">
-              IndexedDB Storage (Dung lượng lớn)
-            </span>
-          </div>
+      <div className="pt-4 border-t border-memory-line space-y-4">
+        <div className="bg-memory-soft p-3 rounded-xl border border-memory-line space-y-3">
+          <h3 className="memory-section-title">Quản lý hồ sơ truyện</h3>
 
           {isEditingStoryName ? (
-            <div className="flex items-center gap-1.5 w-full bg-slate-950 p-1.5 rounded-lg border border-purple-500">
+            <div className="flex items-center gap-1.5 w-full bg-memory-surface p-1.5 rounded-lg border border-memory-accent">
               <input
                 type="text"
                 value={editingStoryNameVal}
                 onChange={(e) => setEditingStoryNameVal(e.target.value)}
-                className="flex-1 bg-transparent focus:outline-none px-2 py-1 text-xs text-slate-100 outline-none w-full"
+                aria-label="Tên hồ sơ truyện"
+                className="flex-1 bg-transparent focus:outline-none px-2 py-1 text-xs text-memory-ink outline-none w-full"
                 placeholder="Nhập tên truyện mới..."
                 autoFocus
                 onKeyDown={(e) => {
@@ -903,7 +746,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               <button
                 type="button"
                 onClick={handleSaveRenameStory}
-                className="p-1 px-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-bold text-xs transition-colors cursor-pointer flex items-center gap-1"
+                className="p-1 px-2.5 bg-memory-action hover:bg-memory-action-hover text-white rounded font-bold text-xs transition-colors cursor-pointer flex items-center gap-1"
                 title="Lưu tên"
               >
                 <Check className="w-3.5 h-3.5" /> Lưu
@@ -911,7 +754,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               <button
                 type="button"
                 onClick={handleCancelRenameStory}
-                className="p-1 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-xs transition-colors cursor-pointer"
+                className="p-1 px-2.5 bg-memory-tint hover:bg-memory-tint text-memory-muted rounded text-xs transition-colors cursor-pointer"
                 title="Hủy"
               >
                 Hủy
@@ -919,25 +762,15 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
             </div>
           ) : (
             <div className="flex flex-col sm:flex-row gap-2">
-              <div className="flex-1 flex gap-2">
-                <select
-                  value={activeStoryId}
-                  onChange={(e) => setActiveStoryId(e.target.value)}
-                  className="flex-1 bg-slate-950 border border-slate-800 hover:border-slate-700/80 focus:border-purple-500 rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none transition-colors"
-                >
-                  {stories.map(s => (
-                    <option key={s.id} value={s.id}>
-                      📖 {s.name} ({s.characters ? s.characters.length : 0} nhân vật)
-                    </option>
-                  ))}
-                </select>
+              <div className="flex-1 flex items-center gap-2 flex-wrap min-w-0">
+                <span className="text-sm font-semibold wrap-anywhere">{activeStory?.name}</span>
                 <button
                   type="button"
                   onClick={handleStartRenameStory}
-                  className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 hover:border-slate-700/80 hover:bg-slate-900 text-purple-400 rounded transition-all cursor-pointer flex items-center justify-center gap-1"
+                  className="px-2.5 py-1.5 bg-memory-surface border border-memory-line hover:bg-memory-tint text-memory-accent rounded transition-all cursor-pointer flex items-center justify-center gap-1"
                   title="Đổi tên bộ truyện này"
                 >
-                  <Pencil className="w-3.5 h-3.5" /> Sửa tên
+                  <Pencil className="w-3.5 h-3.5" /> Đổi tên truyện
                 </button>
               </div>
 
@@ -945,7 +778,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                 <button
                   type="button"
                   onClick={() => handleDeleteStory(activeStoryId)}
-                  className="px-2.5 py-1.5 bg-red-950/20 text-red-400 hover:bg-red-950/45 border border-red-900/40 hover:border-red-800 rounded text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1.5 bg-memory-danger-fill text-memory-danger hover:bg-memory-danger-fill border border-memory-danger-line hover:border-memory-danger-line rounded text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
                   title="Xóa bộ truyện này"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Xóa truyện
@@ -955,13 +788,14 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
           )}
 
           {/* Form to create a new Story profile */}
-          <div className="pt-2 border-t border-slate-800/40 flex items-center gap-2">
+          <div className="pt-2 border-t border-memory-line flex items-center gap-2">
             <input
               type="text"
-              placeholder="Tạo bộ truyện mới... (ví dụ: Vũ Thần)"
+              aria-label="Tên truyện mới"
+              placeholder="Tên truyện mới"
               value={newStoryName}
               onChange={(e) => setNewStoryName(e.target.value)}
-              className="flex-1 bg-slate-950/60 border border-slate-800 hover:border-slate-700/80 focus:border-indigo-500 rounded px-2.5 py-1 text-xs text-slate-200 outline-none transition-colors"
+              className="flex-1 min-w-0 bg-memory-surface border border-memory-line focus:border-memory-accent rounded px-2.5 py-1 text-xs text-memory-ink outline-none transition-colors"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -973,106 +807,78 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               type="button"
               onClick={handleAddNewStory}
               disabled={!newStoryName.trim()}
-              className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-30 disabled:cursor-not-allowed text-white rounded text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1"
+              className="px-3 py-1 bg-memory-action hover:bg-memory-action-hover disabled:opacity-30 disabled:cursor-not-allowed text-white rounded text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1"
             >
               <Plus className="w-3 h-3" /> Thêm mới
             </button>
           </div>
 
           {/* Backup / Export / Import Tools */}
-          <div className="pt-2.5 border-t border-slate-800/60 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[10px] text-slate-400 font-medium flex items-center gap-1">
-              <FolderOpen className="w-3 h-3 text-indigo-400" /> Sao lưu dữ liệu truyện:
+          <div className="pt-2.5 border-t border-memory-line flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-memory-muted font-medium flex items-center gap-1">
+              <FolderOpen className="w-3 h-3 text-memory-accent" /> Sao lưu dữ liệu truyện:
             </span>
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={handleExportDataJSON}
-                className="px-2.5 py-1 bg-slate-950 border border-slate-800 hover:border-slate-700 hover:bg-slate-900 text-indigo-300 rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 bg-memory-surface border border-memory-line hover:bg-memory-tint text-memory-accent rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer"
                 title="Tải về file sao lưu JSON chứa toàn bộ truyện & nhân vật"
               >
-                <FileDown className="w-3 h-3 text-indigo-400" /> Xuất File JSON
+                <FileDown className="w-3 h-3 text-memory-accent" /> Xuất File JSON
               </button>
-              <label className="px-2.5 py-1 bg-slate-950 border border-slate-800 hover:border-slate-700 hover:bg-slate-900 text-emerald-300 rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer">
-                <Upload className="w-3 h-3 text-emerald-400" /> Nhập File JSON
+              <label className="px-2.5 py-1 bg-memory-surface border border-memory-line hover:bg-memory-tint text-memory-accent rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer">
+                <Upload className="w-3 h-3 text-memory-accent" /> Nhập File JSON
                 <input
                   type="file"
                   accept=".json"
                   onChange={handleImportDataJSON}
-                  className="hidden"
+                  className="sr-only"
                 />
               </label>
               <button type="button" onClick={handleBackup}
-                className="px-2.5 py-1 bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-200 rounded text-[11px]">
+                className="px-2.5 py-1 bg-memory-surface border border-memory-line text-memory-ink rounded text-[11px]">
                 Tạo bản sao
               </button>
               <button
                 type="button"
                 onClick={handleRestoreFromBackup}
-                className="px-2.5 py-1 bg-amber-950/40 border border-amber-800/60 hover:bg-amber-950/80 text-amber-300 rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 bg-memory-warning-fill border border-memory-warning-line hover:bg-memory-warning-fill text-memory-warning rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
                 title="Khôi phục dữ liệu truyện từ bản sao lưu an toàn trong IndexedDB"
               >
-                <RotateCcw className="w-3 h-3 text-amber-400" /> Khôi phục bản sao
+                <RotateCcw className="w-3 h-3 text-memory-warning" /> Khôi phục bản sao
               </button>
             </div>
           </div>
         </div>
       </div>
+        </div>}
+      </details>
 
-      {/* Story Memory & Moral Lessons Section */}
-      <div className="pt-2 border-t border-slate-800/60 space-y-3" id="story-memory-section">
-        <div className="bg-slate-900/60 p-3.5 rounded-xl border border-indigo-900/40 space-y-3.5 shadow-md">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 bg-indigo-900/40 text-indigo-300 rounded-lg border border-indigo-700/50">
-                <Brain className="w-4 h-4 text-indigo-300" />
-              </div>
-              <div>
-                <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-                  <span>Bộ Nhớ Cốt Truyện & Bài Học Tác Phẩm</span>
-                  <span className="text-[10px] bg-purple-950/80 text-purple-300 border border-purple-800/60 px-1.5 py-0.2 rounded font-mono font-bold">
-                    {activeStory?.name}
-                  </span>
-                </span>
-                <span className="text-[10px] text-slate-400">
-                  Tự động ghi nhớ sau mỗi lần dịch để lần sau dịch mượt mà, đúng mạch truyện và đúc kết chiêm nghiệm.
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] bg-slate-950 border border-slate-800 text-slate-300 px-2 py-0.5 rounded font-mono">
-                Dịch: <strong className="text-indigo-400">{activeStory?.translationCount || 0}</strong> lần
-              </span>
-            </div>
-          </div>
+      <details className="memory-fold" onToggle={(event) => setShowPlotMemory(event.currentTarget.open)}>
+        <summary><Brain size={17} /> <span>Cốt truyện và bài học</span> <ChevronDown size={16} /></summary>
+        {showPlotMemory && <div className="memory-fold-content space-y-3" id="story-memory-section">
 
           {/* Sub-tabs: Cốt truyện vs Kho bài học */}
-          <div className="flex items-center justify-between border-b border-slate-800/80 pb-2 flex-wrap gap-2">
-            <div className="flex items-center gap-1 bg-slate-950/80 p-0.5 rounded-lg border border-slate-800/80">
+          <div className="flex items-center justify-between border-b border-memory-line pb-2 flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => setActiveMemoryTab("summary")}
-                className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
-                  activeMemoryTab === "summary"
-                    ? "bg-indigo-600 text-white shadow-sm"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                aria-pressed={activeMemoryTab === "summary"}
+                className="memory-choice"
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>Cốt truyện tích lũy</span>
                 {activeStory?.storySummary && (
-                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full" />
+                  <span className="w-1.5 h-1.5 bg-memory-accent rounded-full" />
                 )}
               </button>
               <button
                 type="button"
                 onClick={() => setActiveMemoryTab("lessons")}
-                className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
-                  activeMemoryTab === "lessons"
-                    ? "bg-purple-600 text-white shadow-sm"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                aria-pressed={activeMemoryTab === "lessons"}
+                className="memory-choice"
               >
                 <GraduationCap className="w-3.5 h-3.5" />
                 <span>Kho bài học ({activeStory?.storyLessons?.length || 0})</span>
@@ -1080,29 +886,25 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
             </div>
 
             {/* Toggle auto-update memory */}
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-slate-300 font-medium">Tự động tích lũy khi dịch:</span>
-              <label className="relative inline-flex items-center cursor-pointer select-none">
+            <label className="sheet-autosave">
                 <input
                   type="checkbox"
                   checked={activeStory?.autoUpdateMemory !== false}
                   onChange={(e) => handleToggleAutoMemory(e.target.checked)}
-                  className="sr-only peer"
                 />
-                <div className="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-400 after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-indigo-600 peer-checked:after:bg-white"></div>
-              </label>
-            </div>
+                Tự động tích lũy khi dịch
+            </label>
           </div>
 
           {/* TAB 1: STORY SYNOPSIS MEMORY */}
           {activeMemoryTab === "summary" && (
             <div className="space-y-2.5 animate-fadeIn">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-memory-muted">
                 <span>
-                  Bối cảnh này được tự động nạp cho AI ở các lần dịch sau để giữ phong cách xưng hô và mạch truyện chuẩn xác:
+                  AI dùng bản tóm tắt này làm bối cảnh cho các lần dịch sau.
                 </span>
                 {summaryDraft && (
-                  <span className="font-mono text-[10px] text-emerald-400">
+                  <span className="whitespace-nowrap text-memory-muted">
                     {summaryDraft.length} ký tự
                   </span>
                 )}
@@ -1111,13 +913,14 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               <div className="relative">
                 <textarea
                   rows={4}
+                  aria-label="Tóm tắt cốt truyện"
                   value={summaryDraft}
                   onChange={(e) => {
                     setSummaryDraft(e.target.value);
                     if (!isEditingSummary) setIsEditingSummary(true);
                   }}
-                  placeholder="Chưa có ghi nhớ cốt truyện cho tác phẩm này. Sau khi bạn dịch các chương hoặc đoạn thoại, AI sẽ tự động học và ghi nhớ diễn biến chính vào đây. Bạn cũng có thể tự gõ tóm tắt cốt truyện hoặc bối cảnh tại đây..."
-                  className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700/80 focus:border-indigo-500 rounded-xl p-3 text-xs text-slate-200 placeholder:text-slate-600 leading-relaxed outline-none transition-colors resize-y"
+                  placeholder="Thêm tóm tắt cốt truyện hoặc bối cảnh…"
+                  className="w-full bg-memory-surface border border-memory-line focus:border-memory-accent rounded-xl p-3 text-sm text-memory-ink placeholder:text-memory-muted leading-relaxed resize-y"
                 />
               </div>
 
@@ -1128,7 +931,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                       <button
                         type="button"
                         onClick={handleSaveSummary}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95"
+                        className="px-3 py-1.5 bg-memory-action hover:bg-memory-action-hover text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95"
                       >
                         <Save className="w-3.5 h-3.5" />
                         <span>Lưu thay đổi tóm tắt</span>
@@ -1139,23 +942,19 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                           setSummaryDraft(activeStory?.storySummary || "");
                           setIsEditingSummary(false);
                         }}
-                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-medium transition-all cursor-pointer"
+                        className="px-3 py-1.5 bg-memory-tint hover:bg-memory-tint text-memory-muted rounded-lg text-xs font-medium transition-all cursor-pointer"
                       >
                         Hủy
                       </button>
                     </>
-                  ) : (
-                    <span className="text-[10px] text-slate-500 italic">
-                      💡 Mẹo: Bạn có thể bấm vào khung văn bản trên để tự sửa/bổ sung chi tiết cốt truyện theo ý muốn.
-                    </span>
-                  )}
+                  ) : null}
                 </div>
 
                 {summaryDraft && (
                   <button
                     type="button"
                     onClick={handleResetSummary}
-                    className="px-2.5 py-1 text-red-400/80 hover:text-red-300 hover:bg-red-950/40 rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1 text-memory-danger hover:text-memory-danger hover:bg-memory-danger-fill rounded text-[11px] font-medium transition-all flex items-center gap-1 cursor-pointer"
                     title="Xóa tóm tắt cốt truyện này để tích lũy lại từ đầu"
                   >
                     <RefreshCw className="w-3 h-3" />
@@ -1169,7 +968,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
           {/* TAB 2: STORY LESSONS & WISDOM */}
           {activeMemoryTab === "lessons" && (
             <div className="space-y-3 animate-fadeIn">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex items-center justify-between text-[11px] text-memory-muted">
                 <span>
                   Các bài học nhân sinh, đạo đức và triết lý sống mà AI đã học và chiêm nghiệm được từ truyện "{activeStory?.name}":
                 </span>
@@ -1177,7 +976,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   <button
                     type="button"
                     onClick={handleClearAllLessons}
-                    className="text-red-400/80 hover:text-red-300 hover:bg-red-950/40 px-2 py-0.5 rounded text-[10px] font-medium transition-all cursor-pointer"
+                    className="text-memory-danger hover:text-memory-danger hover:bg-memory-danger-fill px-2 py-0.5 rounded text-[10px] font-medium transition-all cursor-pointer"
                   >
                     Xóa tất cả bài học
                   </button>
@@ -1189,11 +988,11 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   {activeStory.storyLessons.map((lesson, idx) => (
                     <div
                       key={idx}
-                      className="p-3 bg-slate-950/70 border border-purple-900/30 rounded-xl hover:border-purple-800/60 transition-all flex items-start justify-between gap-3 text-xs group"
+                      className="p-3 bg-memory-surface border border-memory-line rounded-xl hover:border-memory-line transition-all flex items-start justify-between gap-3 text-xs group"
                     >
                       <div className="flex items-start gap-2.5 flex-1">
-                        <Quote className="w-3.5 h-3.5 text-amber-400/80 shrink-0 mt-0.5 rotate-180" />
-                        <p className="text-amber-100/90 leading-relaxed italic text-[11px] sm:text-xs">
+                        <Quote className="w-3.5 h-3.5 text-memory-warning shrink-0 mt-0.5 rotate-180" />
+                        <p className="text-memory-warning leading-relaxed italic text-[11px] sm:text-xs">
                           "{lesson}"
                         </p>
                       </div>
@@ -1201,11 +1000,11 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                         <button
                           type="button"
                           onClick={() => handleCopyLessonItem(lesson, idx)}
-                          className="p-1 text-slate-400 hover:text-amber-300 rounded hover:bg-slate-900 transition-colors cursor-pointer"
+                          className="p-1 text-memory-muted hover:text-memory-warning rounded hover:bg-memory-tint transition-colors cursor-pointer"
                           title="Sao chép bài học"
                         >
                           {copiedLessonIdx === idx ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <Check className="w-3.5 h-3.5 text-memory-accent" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
                           )}
@@ -1213,7 +1012,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                         <button
                           type="button"
                           onClick={() => handleDeleteLesson(idx)}
-                          className="p-1 text-slate-500 hover:text-rose-400 rounded hover:bg-slate-900 transition-colors cursor-pointer"
+                          className="p-1 text-memory-muted hover:text-memory-danger rounded hover:bg-memory-tint transition-colors cursor-pointer"
                           title="Xóa bài học này"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1223,74 +1022,43 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   ))}
                 </div>
               ) : (
-                <div className="p-4 bg-slate-950/40 border border-dashed border-slate-800 rounded-xl text-center space-y-1">
-                  <GraduationCap className="w-6 h-6 text-amber-400/50 mx-auto" />
-                  <p className="text-xs text-slate-400 font-medium">Chưa có bài học nào được lưu cho bộ truyện này.</p>
-                  <p className="text-[11px] text-slate-500">
+                <div className="p-4 bg-memory-surface border border-dashed border-memory-line rounded-xl text-center space-y-1">
+                  <GraduationCap className="w-6 h-6 text-memory-warning mx-auto" />
+                  <p className="text-xs text-memory-muted font-medium">Chưa có bài học nào được lưu cho bộ truyện này.</p>
+                  <p className="text-[11px] text-memory-muted">
                     Khi bạn dịch các chương tiếp theo, AI sẽ tự động đúc kết các bài học nhân sinh và lưu trữ vào danh sách này.
                   </p>
                 </div>
               )}
             </div>
           )}
-        </div>
-      </div>
+        </div>}
+      </details>
 
-      {/* Character Database Core */}
-      <div className="space-y-4 pt-2">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-purple-900/30 text-purple-300 rounded-lg border border-purple-800/40">
-              <Users className="w-4 h-4" />
-            </div>
-            <span className="text-xs font-bold text-slate-200">
-              Quản Lý Nhân Vật ({characterNames.length})
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {characterMergeHistory.length > 0 && (
-              <button
-                type="button"
-                onClick={handleUndoCharacterMerge}
-                className="flex items-center gap-1.5 px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-300 rounded text-xs font-bold transition-all cursor-pointer shadow-sm active:scale-95 animate-fadeIn"
-                title={`Khôi phục danh sách nhân vật trước khi: ${characterMergeHistory[characterMergeHistory.length - 1].description}`}
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>Hoàn tác (Undo)</span>
-                <span className="text-[10px] bg-amber-400 text-slate-950 px-1.5 py-0.2 rounded-full font-black">
-                  {characterMergeHistory.length}
-                </span>
-              </button>
-            )}
-
-            <span className="text-[10px] bg-emerald-950/40 text-emerald-300 border border-emerald-900/60 px-2.5 py-0.5 rounded font-mono uppercase font-bold tracking-wider">
-              {characterNames.length} nhân vật trong bộ nhớ
-            </span>
-          </div>
-        </div>
-
+      <details className="memory-fold" onToggle={(event) => setShowAdvancedTables(event.currentTarget.open)}>
+        <summary><FileSpreadsheet size={17} /> <span>Danh xưng và bảng nâng cao</span> <ChevronDown size={16} /></summary>
+        {showAdvancedTables && <div className="memory-fold-content space-y-4">
         <div className="space-y-3">
           {/* Kinship migration banner if detected in characterNames */}
           {kinshipInCharacters.length > 0 && (
-            <div className="p-3 bg-gradient-to-r from-amber-950/70 via-purple-950/50 to-slate-900 border border-amber-600/60 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-200 animate-fadeIn shadow-lg">
+            <div className="p-3 bg-memory-warning-fill border border-memory-warning-line rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-memory-warning animate-fadeIn shadow-lg">
               <div className="flex items-start gap-2.5">
-                <div className="p-1.5 bg-amber-500/20 text-amber-300 rounded-lg shrink-0 mt-0.5">
-                  <Tag className="w-4 h-4 text-amber-400" />
+                <div className="p-1.5 bg-memory-warning-fill text-memory-warning rounded-lg shrink-0 mt-0.5">
+                  <Tag className="w-4 h-4 text-memory-warning" />
                 </div>
                 <div>
-                  <p className="font-bold text-amber-100 flex items-center gap-1.5">
+                  <p className="font-bold text-memory-warning flex items-center gap-1.5">
                     <span>Phát hiện {kinshipInCharacters.length} từ xưng hô / vai vế trong Danh Sách Nhân Vật:</span>
                   </p>
-                  <p className="text-[11px] text-amber-200/90 leading-relaxed mt-0.5">
-                    Các từ như: <strong className="text-white bg-slate-950/80 px-1.5 py-0.5 rounded border border-amber-800/40">{kinshipInCharacters.map(c => c.mapped || c.original).join(", ")}</strong> nên được lưu là từ xưng hô / danh xưng ngôi 3, không phải tên riêng nhân vật.
+                  <p className="text-[11px] text-memory-warning leading-relaxed mt-0.5">
+                    Các từ như: <strong className="text-memory-ink bg-memory-surface px-1.5 py-0.5 rounded border border-memory-warning-line">{kinshipInCharacters.map(c => c.mapped || c.original).join(", ")}</strong> nên được lưu là từ xưng hô / danh xưng ngôi 3, không phải tên riêng nhân vật.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={handleMoveKinshipToHonorifics}
-                className="px-3.5 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black rounded-lg text-xs shadow-md transition-all cursor-pointer whitespace-nowrap active:scale-95"
+                className="px-3.5 py-1.5 bg-memory-warning-fill border border-memory-warning-line hover:bg-memory-soft text-memory-ink font-black rounded-lg text-xs shadow-md transition-all cursor-pointer whitespace-nowrap active:scale-95"
               >
                 Chuyển sang Bảng Danh Xưng Ngôi 3 ➔
               </button>
@@ -1298,390 +1066,63 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
           )}
 
           {/* Sub-tab selection: Tên Nhân Vật vs Xưng Hô & Danh Xưng Ngôi 3 */}
-          <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
-            <button
-              type="button"
-              onClick={() => setActiveCategoryTab("characters")}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-2 ${
-                activeCategoryTab === "characters"
-                  ? "bg-purple-600 text-white shadow-md shadow-purple-900/30"
-                  : "text-slate-400 hover:text-slate-200 bg-slate-950/80 border border-slate-800"
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>Tên Nhân Vật ({characterNames.length})</span>
-            </button>
-
+          <nav className="flex flex-wrap items-center gap-1 border-b border-memory-line pb-2" aria-label="Bảng nâng cao">
             <button
               type="button"
               onClick={() => setActiveCategoryTab("honorifics")}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-2 ${
-                activeCategoryTab === "honorifics"
-                  ? "bg-amber-600 text-slate-950 shadow-md shadow-amber-900/30 font-black"
-                  : "text-slate-400 hover:text-slate-200 bg-slate-950/80 border border-slate-800"
-              }`}
+              aria-pressed={activeCategoryTab === "honorifics"}
+              className="memory-choice"
             >
               <Tag className="w-3.5 h-3.5" />
-              <span>Bảng Xưng Hô & Danh Xưng Ngôi 3 ({storyHonorifics.length})</span>
+              <span>Danh xưng ({storyHonorifics.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveCategoryTab("matrix")}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-2 ${
-                activeCategoryTab === "matrix"
-                  ? "bg-emerald-600 text-white shadow-md shadow-emerald-900/40 font-black"
-                  : "text-slate-400 hover:text-slate-200 bg-slate-950/80 border border-slate-800"
-              }`}
+              aria-pressed={activeCategoryTab === "matrix"}
+              className="memory-choice"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Bảng Excel Ma Trận Xưng Hô ({storyRelationships.length})</span>
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Ma trận xưng hô ({storyRelationships.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveCategoryTab("unified")}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-2 ${
-                activeCategoryTab === "unified"
-                  ? "bg-indigo-600 text-white shadow-md shadow-indigo-900/40 font-black"
-                  : "text-slate-400 hover:text-slate-200 bg-slate-950/80 border border-slate-800"
-              }`}
+              aria-pressed={activeCategoryTab === "unified"}
+              className="memory-choice"
             >
-              <Layers className="w-3.5 h-3.5 text-indigo-300" />
-              <span>Bảng Tổng Hợp & Lọc Trùng ({characterNames.length + storyHonorifics.length})</span>
+              <Layers className="w-3.5 h-3.5" />
+              <span>Tổng hợp và lọc trùng ({characterNames.length + storyHonorifics.length})</span>
             </button>
-          </div>
-
-          {/* TAB 1: CHARACTERS LIST & MANAGEMENT */}
-          {activeCategoryTab === "characters" && (
-            <div className="space-y-3 animate-fadeIn">
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Mỗi truyện có bộ tên, biệt danh và ngôi ba riêng. AI dùng lại các cách gọi đã lưu trong những phần tiếp theo.
-              </p>
-
-              {/* Automatic Extract Switch config */}
-              <div className="flex items-center justify-between bg-slate-950/40 border border-slate-900 px-3 py-2 rounded-lg">
-                <span className="text-[11px] text-slate-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                  Tự động lưu tên, ngôi ba và xưng hô tìm được
-                </span>
-                <label className="relative inline-flex items-center cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    aria-label="Tự động lưu tên, ngôi ba và xưng hô"
-                    checked={autoSaveDetectedCharacters}
-                    onChange={(e) => setAutoSaveDetectedCharacters(e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-slate-400 after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all peer-checked:bg-purple-600 peer-checked:after:bg-white animate-pulse"></div>
-                </label>
-              </div>
-
-              {/* Add character name inline form */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-3 bg-slate-900/40 rounded-xl border border-slate-800/60">
-                <div className="sm:col-span-12 md:col-span-3 space-y-1">
-                  <span className="text-[10px] text-slate-400 font-medium block">Từ / Tên gốc:</span>
-                  <input
-                    type="text"
-                    placeholder="Ví dụ: 陆沉"
-                    value={newOriginalName}
-                    onChange={(e) => setNewOriginalName(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700/85 focus:border-purple-500 rounded px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleAddCharacterName();
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="sm:col-span-12 md:col-span-3 space-y-1">
-                  <span className="text-[10px] text-slate-400 font-medium block">Tên dịch:</span>
-                  <input
-                    type="text"
-                    placeholder="Ví dụ: Lục Trầm"
-                    value={newMappedName}
-                    onChange={(e) => setNewMappedName(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700/85 focus:border-purple-500 rounded px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleAddCharacterName();
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="sm:col-span-12 md:col-span-4 space-y-1">
-                  <span className="text-[10px] text-slate-400 font-medium block">Vai trò (Role):</span>
-                  <input
-                    type="text"
-                    placeholder="Ví dụ: Nam chính, Sếp..."
-                    value={newRoleName}
-                    onChange={(e) => setNewRoleName(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700/85 focus:border-purple-500 rounded px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleAddCharacterName();
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="sm:col-span-12 md:col-span-10">
-                  <CharacterReferenceFields aliases={newAliases} setAliases={setNewAliases} thirdPerson={newThirdPerson} setThirdPerson={setNewThirdPerson} />
-                </div>
-                <div className="sm:col-span-12 md:col-span-2 flex items-end">
-                  <button
-                    type="button"
-                    onClick={handleAddCharacterName}
-                    disabled={!newOriginalName.trim() || !newMappedName.trim()}
-                    className="w-full flex items-center justify-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed text-white rounded py-2 text-xs font-bold transition-all cursor-pointer shadow-lg shadow-emerald-950/10"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Lưu
-                  </button>
-                </div>
-              </div>
-
-              {characterError && (
-                <div className="p-2.5 bg-amber-950/30 border border-amber-900/50 rounded-lg text-amber-300 text-xs flex items-center gap-2 animate-fadeIn" id="character-duplicate-error">
-                  <span className="shrink-0 flex h-2 w-2 relative">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-                  </span>
-                  <span>{characterError}</span>
-                </div>
-              )}
-
-              {/* Merge Suggestions */}
-              <CharacterMergeSuggestions
-                characterNames={characterNames}
-                onMerge={handleMergeCharacter}
-                onMergeAll={handleMergeAllCharacters}
-                onUndo={handleUndoCharacterMerge}
-                canUndo={characterMergeHistory.length > 0}
-                lastMergeDesc={characterMergeHistory.length > 0 ? characterMergeHistory[characterMergeHistory.length - 1].description : null}
-              />
-
-              {/* Undo Bar */}
-              {characterMergeHistory.length > 0 && (
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 p-2.5 bg-gradient-to-r from-amber-950/50 via-purple-950/40 to-slate-900/80 border border-amber-500/40 rounded-xl text-xs text-amber-200 animate-fadeIn shadow-lg">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1 bg-amber-500/20 text-amber-300 rounded border border-amber-500/30">
-                      <Undo2 className="w-3.5 h-3.5" />
-                    </div>
-                    <span className="text-slate-200">
-                      Vừa thực hiện: <strong className="text-amber-300">{characterMergeHistory[characterMergeHistory.length - 1].description}</strong>
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleUndoCharacterMerge}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 text-xs font-black rounded-lg transition-all cursor-pointer shadow-md active:scale-95 shrink-0"
-                    title="Khôi phục danh sách nhân vật như trước khi hợp nhất"
-                  >
-                    <Undo2 className="w-3.5 h-3.5 text-slate-950 fill-current" />
-                    <span>Hoàn Tác Hợp Nhất (Undo) ↺</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Character names list */}
-              {characterNames.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[280px] overflow-y-auto p-2.5 bg-slate-950/40 rounded-lg border border-slate-800/40">
-                  {characterNames.map((item) => (
-                    <div
-                      key={item.original}
-                      className={`p-3.5 rounded bg-slate-900/60 text-xs text-slate-300 hover:border-slate-700/60 transition-all ${
-                        editingOriginal === item.original
-                          ? "col-span-1 md:col-span-2 bg-slate-950/90 border-2 border-purple-500/90 shadow-2xl shadow-purple-950/40 ring-2 ring-purple-600/30"
-                          : "border border-slate-800/80"
-                      }`}
-                    >
-                      {editingOriginal === item.original ? (
-                        <div className="space-y-4">
-                          <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-mono text-purple-300 bg-purple-950/80 border border-purple-950 px-2 py-0.5 rounded font-bold">
-                                Tên gốc: {item.original}
-                              </span>
-                              <span className="text-[10px] text-slate-400 italic">➔ Đang tinh chỉnh vai trò & bản dịch</span>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <div className="space-y-1">
-                              <label className="text-[11px] font-semibold text-slate-300 flex items-center gap-1">
-                                <span>Tên dịch mới:</span>
-                                <span className="text-rose-400 font-bold">*</span>
-                              </label>
-                              <input
-                                type="text"
-                                value={editMappedName}
-                                onChange={(e) => setEditMappedName(e.target.value)}
-                                className="w-full bg-slate-900 border border-slate-700/80 hover:border-purple-500 text-slate-100 text-xs rounded-lg px-3 py-2 outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all font-semibold font-mono"
-                                placeholder="Tên tương ứng khi dịch Việt hóa..."
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label className="text-[11px] font-semibold text-slate-300">Vai trò / Chức danh:</label>
-                              <input
-                                type="text"
-                                value={editRoleName}
-                                onChange={(e) => setEditRoleName(e.target.value)}
-                                className="w-full bg-slate-900 border border-slate-700/80 hover:border-purple-500 text-slate-100 text-xs rounded-lg px-3 py-2 outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
-                                placeholder="Ví dụ: Nam chính, Sếp..."
-                              />
-                            </div>
-                          </div>
-
-                          <CharacterReferenceFields aliases={editAliases} setAliases={setEditAliases} thirdPerson={editThirdPerson} setThirdPerson={setEditThirdPerson} />
-
-                          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-850">
-                            <button
-                              type="button"
-                              onClick={handleCancelEditCharacter}
-                              className="flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/40 text-slate-300 text-xs font-semibold cursor-pointer transition-colors active:scale-95"
-                            >
-                              <X className="w-3.5 h-3.5" /> Hủy bỏ
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSaveEditCharacter(item.original)}
-                              disabled={!editMappedName.trim()}
-                              className="flex items-center justify-center gap-1 px-4 py-1.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer transition-all shadow-md shadow-purple-950/40 active:scale-95"
-                            >
-                              <Check className="w-3.5 h-3.5" /> Lưu Thay Đổi
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between h-full">
-                          <div className="flex flex-col gap-1.5">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-purple-300 text-[10px] bg-purple-950/40 px-1.5 py-0.5 rounded border border-purple-900/30 font-semibold">{item.original}</span>
-                              <span className="text-slate-500 font-extrabold">➔</span>
-                              <span className="font-bold text-white bg-slate-950 px-2 py-0.5 rounded border border-slate-800">{item.mapped}</span>
-                            </div>
-                            {item.role && item.role !== "Chưa rõ" && (
-                              <span className="text-[10px] text-emerald-400 font-medium">🎭 Vai trò: <span className="text-slate-350">{sanitizeVietnameseNote(item.role) || item.role}</span></span>
-                            )}
-                            {!!item.aliases?.length && <span className="text-slate-300">Tên khác · {item.aliases.join(", ")}</span>}
-                            {item.thirdPerson && <span className="text-emerald-300">Ngôi ba · {item.thirdPerson}</span>}
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleStartEditCharacter(item)}
-                              className="text-slate-400 hover:text-purple-400 p-1.5 rounded hover:bg-slate-950/80 transition-all cursor-pointer"
-                              title="Sửa tên, vai trò và cách gọi"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveCharacterName(item.original)}
-                              className="text-slate-400 hover:text-rose-400 p-1.5 rounded hover:bg-slate-950/80 transition-all cursor-pointer"
-                              title="Xóa"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[10px] text-slate-500 italic text-center py-2 bg-slate-950/10 border border-slate-900 rounded">
-                  Chưa có tên trong bộ nhớ truyện này. Điền form bên trên để AI luôn dịch chính xác đồng bộ.
-                </p>
-              )}
-
-              {/* Newly detected characters */}
-              {detectedCharacters.length > 0 && (
-                <div className="p-3 bg-indigo-950/20 border border-indigo-900/50 rounded-xl space-y-2 animate-fadeIn">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] text-indigo-300 font-bold uppercase tracking-wider flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                      Nhân vật phát hiện trong truyện:
-                    </span>
-                    {!autoSaveDetectedCharacters && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCharacterNames(prev => mergeDetectedCharacters(prev, detectedCharacters));
-                          setDetectedCharacters([]);
-                        }}
-                        className="text-[9px] bg-indigo-900/60 hover:bg-indigo-800 text-indigo-200 border border-indigo-700 px-2 py-0.5 rounded font-extrabold cursor-pointer transition-colors"
-                      >
-                        Thống nhất hết ✅
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {detectedCharacters.map((det) => {
-                      const alreadySaved = mergeDetectedCharacters(characterNames, [det]) === characterNames;
-                      const cleanDetRole = sanitizeVietnameseNote(det.role) || det.role;
-                      return (
-                        <div key={det.original} className="inline-flex items-center gap-1 bg-slate-950/80 border border-slate-850 rounded px-2 py-1 text-[11px]">
-                          <span className="font-semibold text-slate-300">{det.original}</span>
-                          <span className="text-slate-500">→</span>
-                          <span className="font-bold text-slate-100">{det.mapped}</span>
-                          {cleanDetRole && (
-                            <span className="text-[9px] text-indigo-400 bg-indigo-950/50 px-1 rounded">({cleanDetRole})</span>
-                          )}
-                          {det.thirdPerson && <span className="text-emerald-300">Ngôi ba · {det.thirdPerson}</span>}
-                          {!!det.aliases?.length && <span className="text-slate-300">{det.aliases.join(", ")}</span>}
-                          {!alreadySaved && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCharacterNames(prev => mergeDetectedCharacters(prev, [det]));
-                              }}
-                              className="ml-1 text-emerald-400 hover:text-emerald-300 font-extrabold cursor-pointer"
-                              title="Lưu nhanh"
-                            >
-                              [➕]
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          </nav>
 
           {/* TAB 2: HONORIFICS & KINSHIP TERMS MANAGEMENT */}
           {activeCategoryTab === "honorifics" && (
             <div className="space-y-3 animate-fadeIn">
-              <div className="bg-slate-950/60 p-3 rounded-xl border border-amber-900/40 space-y-1">
+              <div className="bg-memory-surface p-3 rounded-xl border border-memory-warning-line space-y-1">
                 <div className="flex items-center gap-2">
-                  <Tag className="w-4 h-4 text-amber-400" />
-                  <span className="text-xs font-bold text-amber-200">
+                  <Tag className="w-4 h-4 text-memory-warning" />
+                  <span className="text-xs font-bold text-memory-warning">
                     Bảng Quy Chuẩn Xưng Hô & Danh Xưng Ngôi 3
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed">
+                <p className="text-[11px] text-memory-muted leading-relaxed">
                   Lưu các từ xưng hô gia đình, thân tộc, kính ngữ hoặc danh xưng ngôi 3 (ví dụ: chú, thím, bác, cô, tiểu thư, thiếu gia, lão gia, phu nhân, tiên sinh, nhị thúc...). AI sẽ áp dụng nhất quán khi dịch mà <strong>không lưu lẫn lộn vào danh sách nhân vật</strong>.
                 </p>
               </div>
 
               {/* Add honorific term inline form */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-3 bg-slate-900/40 rounded-xl border border-slate-800/60">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-3 bg-memory-soft rounded-xl border border-memory-line">
                 <div className="sm:col-span-12 md:col-span-4 space-y-1">
-                  <span className="text-[10px] text-slate-400 font-medium block">Từ / Danh xưng gốc:</span>
+                  <span className="text-[10px] text-memory-muted font-medium block">Từ / Danh xưng gốc:</span>
                   <input
                     type="text"
                     placeholder="Ví dụ: 叔叔, 小姐, 二叔"
                     value={newHonorificOriginal}
                     onChange={(e) => setNewHonorificOriginal(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700/85 focus:border-amber-500 rounded px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors"
+                    className="w-full bg-memory-surface border border-memory-line focus:border-memory-warning-line rounded px-2.5 py-1.5 text-xs text-memory-ink outline-none transition-colors"
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -1692,13 +1133,13 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                 </div>
 
                 <div className="sm:col-span-12 md:col-span-4 space-y-1">
-                  <span className="text-[10px] text-slate-400 font-medium block">Cách dịch / xưng hô tiếng Việt:</span>
+                  <span className="text-[10px] text-memory-muted font-medium block">Cách dịch / xưng hô tiếng Việt:</span>
                   <input
                     type="text"
                     placeholder="Ví dụ: chú, tiểu thư, nhị thúc"
                     value={newHonorificMapped}
                     onChange={(e) => setNewHonorificMapped(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 hover:border-slate-700/85 focus:border-amber-500 rounded px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors"
+                    className="w-full bg-memory-surface border border-memory-line focus:border-memory-warning-line rounded px-2.5 py-1.5 text-xs text-memory-ink outline-none transition-colors"
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -1709,11 +1150,11 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                 </div>
 
                 <div className="sm:col-span-12 md:col-span-2 space-y-1">
-                  <span className="text-[10px] text-slate-400 font-medium block">Phân loại:</span>
+                  <span className="text-[10px] text-memory-muted font-medium block">Phân loại:</span>
                   <select
                     value={newHonorificType}
                     onChange={(e) => setNewHonorificType(e.target.value as any)}
-                    className="w-full bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded px-2 py-1.5 outline-none focus:border-amber-500"
+                    className="w-full bg-memory-surface border border-memory-line text-memory-muted text-xs rounded px-2 py-1.5 outline-none focus:border-memory-warning-line"
                   >
                     <option value="kinship">Thân tộc / Gia đình</option>
                     <option value="honorific">Kính ngữ / Chức danh</option>
@@ -1726,7 +1167,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                     type="button"
                     onClick={handleAddHonorificTerm}
                     disabled={!newHonorificOriginal.trim() || !newHonorificMapped.trim()}
-                    className="w-full flex items-center justify-center gap-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-30 disabled:cursor-not-allowed text-slate-950 rounded py-2 text-xs font-black transition-all cursor-pointer shadow-lg shadow-amber-950/20 active:scale-95"
+                    className="w-full flex items-center justify-center gap-1 bg-memory-warning-fill hover:bg-memory-warning-fill disabled:opacity-30 disabled:cursor-not-allowed text-memory-ink rounded py-2 text-xs font-black transition-all cursor-pointer shadow-lg shadow-black/20 active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5" /> Lưu danh xưng
                   </button>
@@ -1735,10 +1176,10 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
               {/* Detected Honorifics from API */}
               {detectedHonorifics && detectedHonorifics.length > 0 && (
-                <div className="p-3 bg-amber-950/20 border border-amber-900/50 rounded-xl space-y-2 animate-fadeIn">
+                <div className="p-3 bg-memory-warning-fill border border-memory-warning-line rounded-xl space-y-2 animate-fadeIn">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] text-amber-300 font-bold uppercase tracking-wider flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    <span className="text-[10px] text-memory-warning font-bold uppercase tracking-wider flex items-center gap-1">
+                      <Sparkles className="w-3.5 h-3.5 text-memory-warning" />
                       Từ xưng hô phát hiện trong văn bản:
                     </span>
                     <button
@@ -1749,7 +1190,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                         if (setHonorificTerms) setHonorificTerms(merged);
                         if (setDetectedHonorifics) setDetectedHonorifics([]);
                       }}
-                      className="text-[9px] bg-amber-900/60 hover:bg-amber-800 text-amber-200 border border-amber-700 px-2 py-0.5 rounded font-extrabold cursor-pointer transition-colors"
+                      className="text-[9px] bg-memory-warning-fill hover:bg-memory-warning-fill text-memory-warning border border-memory-warning-line px-2 py-0.5 rounded font-extrabold cursor-pointer transition-colors"
                     >
                       Lưu tất cả vào danh xưng ✅
                     </button>
@@ -1759,11 +1200,11 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                     {detectedHonorifics.map((det) => {
                       const alreadySaved = storyHonorifics.some(h => h.original.toLowerCase() === det.original.toLowerCase());
                       return (
-                        <div key={det.original} className="inline-flex items-center gap-1 bg-slate-950/80 border border-slate-850 rounded px-2 py-1 text-[11px]">
-                          <span className="font-semibold text-slate-300">{det.original}</span>
-                          <span className="text-slate-500">→</span>
-                          <span className="font-bold text-amber-200">{det.mapped}</span>
-                          <span className="text-[9px] text-amber-400 bg-amber-950/50 px-1 rounded">
+                        <div key={det.original} className="inline-flex items-center gap-1 bg-memory-surface border border-memory-line rounded px-2 py-1 text-[11px]">
+                          <span className="font-semibold text-memory-muted">{det.original}</span>
+                          <span className="text-memory-muted">→</span>
+                          <span className="font-bold text-memory-warning">{det.mapped}</span>
+                          <span className="text-[9px] text-memory-warning bg-memory-warning-fill px-1 rounded">
                             ({det.type === "kinship" ? "thân tộc" : det.type === "honorific" ? "kính ngữ" : "ngôi 3"})
                           </span>
                           {!alreadySaved && (
@@ -1774,7 +1215,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                                 setStories(prev => prev.map(s => s.id === activeStoryId ? { ...s, honorificTerms: merged } : s));
                                 if (setHonorificTerms) setHonorificTerms(merged);
                               }}
-                              className="ml-1 text-emerald-400 hover:text-emerald-300 font-extrabold cursor-pointer"
+                              className="ml-1 text-memory-accent hover:text-memory-accent font-extrabold cursor-pointer"
                               title="Lưu nhanh vào danh xưng"
                             >
                               [➕]
@@ -1789,39 +1230,39 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
               {/* List of current Honorific Terms */}
               {storyHonorifics.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[280px] overflow-y-auto p-2.5 bg-slate-950/40 rounded-lg border border-slate-800/40">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[280px] overflow-y-auto p-2.5 bg-memory-surface rounded-lg border border-memory-line">
                   {storyHonorifics.map((item) => (
                     <div
                       key={item.original}
-                      className={`p-3.5 rounded bg-slate-900/60 text-xs text-slate-300 hover:border-slate-700/60 transition-all ${
+                      className={`p-3.5 rounded bg-memory-soft text-xs text-memory-muted hover:border-memory-line transition-all ${
                         editingHonorificOriginal === item.original
-                          ? "col-span-1 md:col-span-2 bg-slate-950/90 border-2 border-amber-500/90 shadow-2xl ring-2 ring-amber-600/30"
-                          : "border border-slate-800/80"
+                          ? "col-span-1 md:col-span-2 bg-memory-surface border-2 border-memory-warning-line shadow-2xl ring-2 ring-memory-warning/25"
+                          : "border border-memory-line"
                       }`}
                     >
                       {editingHonorificOriginal === item.original ? (
                         <div className="space-y-3">
-                          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                            <span className="text-xs font-mono text-amber-300 bg-amber-950/80 px-2 py-0.5 rounded font-bold">
+                          <div className="flex items-center justify-between border-b border-memory-line pb-2">
+                            <span className="text-xs font-mono text-memory-warning bg-memory-warning-fill px-2 py-0.5 rounded font-bold">
                               Từ gốc: {item.original}
                             </span>
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div className="space-y-1">
-                              <label className="text-[11px] font-semibold text-slate-300">Cách dịch / xưng hô:</label>
+                              <label className="text-[11px] font-semibold text-memory-muted">Cách dịch / xưng hô:</label>
                               <input
                                 type="text"
                                 value={editHonorificMapped}
                                 onChange={(e) => setEditHonorificMapped(e.target.value)}
-                                className="w-full bg-slate-900 border border-slate-700 text-slate-100 text-xs rounded-lg px-3 py-1.5 outline-none focus:border-amber-500"
+                                className="w-full bg-memory-soft border border-memory-line text-memory-ink text-xs rounded-lg px-3 py-1.5 outline-none focus:border-memory-warning-line"
                               />
                             </div>
                             <div className="space-y-1">
-                              <label className="text-[11px] font-semibold text-slate-300">Phân loại:</label>
+                              <label className="text-[11px] font-semibold text-memory-muted">Phân loại:</label>
                               <select
                                 value={editHonorificType}
                                 onChange={(e) => setEditHonorificType(e.target.value as any)}
-                                className="w-full bg-slate-900 border border-slate-700 text-slate-100 text-xs rounded-lg px-2 py-1.5 outline-none focus:border-amber-500"
+                                className="w-full bg-memory-soft border border-memory-line text-memory-ink text-xs rounded-lg px-2 py-1.5 outline-none focus:border-memory-warning-line"
                               >
                                 <option value="kinship">Thân tộc / Gia đình</option>
                                 <option value="honorific">Kính ngữ / Chức danh</option>
@@ -1829,18 +1270,18 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                               </select>
                             </div>
                           </div>
-                          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                          <div className="flex items-center justify-end gap-2 pt-2 border-t border-memory-line">
                             <button
                               type="button"
                               onClick={handleCancelEditHonorific}
-                              className="flex items-center gap-1 px-3 py-1 bg-slate-800 text-slate-300 rounded text-xs"
+                              className="flex items-center gap-1 px-3 py-1 bg-memory-tint text-memory-muted rounded text-xs"
                             >
                               <X className="w-3.5 h-3.5" /> Hủy
                             </button>
                             <button
                               type="button"
                               onClick={() => handleSaveEditHonorific(item.original)}
-                              className="flex items-center gap-1 px-3 py-1 bg-amber-500 text-slate-950 font-bold rounded text-xs"
+                              className="flex items-center gap-1 px-3 py-1 bg-memory-warning-fill text-memory-ink font-bold rounded text-xs"
                             >
                               <Check className="w-3.5 h-3.5" /> Lưu
                             </button>
@@ -1850,15 +1291,15 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                         <div className="flex items-center justify-between">
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-amber-300 text-[10px] bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-900/30 font-semibold">
+                              <span className="font-mono text-memory-warning text-[10px] bg-memory-warning-fill px-1.5 py-0.5 rounded border border-memory-warning-line font-semibold">
                                 {item.original}
                               </span>
-                              <span className="text-slate-500 font-extrabold">➔</span>
-                              <span className="font-bold text-white bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
+                              <span className="text-memory-muted font-extrabold">➔</span>
+                              <span className="font-bold text-memory-ink bg-memory-surface px-2 py-0.5 rounded border border-memory-line">
                                 {item.mapped}
                               </span>
                             </div>
-                            <span className="text-[10px] text-amber-400/90 font-medium">
+                            <span className="text-[10px] text-memory-warning font-medium">
                               🏷️ {item.type === "kinship" ? "Thân tộc / Gia đình (chú, thím, bác...)" : item.type === "honorific" ? "Kính ngữ (tiểu thư, tiên sinh...)" : "Danh xưng ngôi 3 (hắn, ả, thiếu gia...)"}
                             </span>
                           </div>
@@ -1866,7 +1307,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                             <button
                               type="button"
                               onClick={() => handleStartEditHonorific(item)}
-                              className="text-slate-400 hover:text-amber-400 p-1.5 rounded hover:bg-slate-950 transition-all cursor-pointer"
+                              className="text-memory-muted hover:text-memory-warning p-1.5 rounded hover:bg-memory-tint transition-all cursor-pointer"
                               title="Chỉnh sửa"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -1874,7 +1315,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                             <button
                               type="button"
                               onClick={() => handleRemoveHonorificTerm(item.original)}
-                              className="text-slate-400 hover:text-rose-400 p-1.5 rounded hover:bg-slate-950 transition-all cursor-pointer"
+                              className="text-memory-muted hover:text-memory-danger p-1.5 rounded hover:bg-memory-tint transition-all cursor-pointer"
                               title="Xóa"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1886,7 +1327,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
                   ))}
                 </div>
               ) : (
-                <p className="text-[10px] text-slate-500 italic text-center py-3 bg-slate-950/20 border border-slate-900 rounded-lg">
+                <p className="text-[10px] text-memory-muted italic text-center py-3 bg-memory-surface border border-memory-line rounded-lg">
                   Chưa có từ xưng hô hay danh xưng ngôi 3 nào trong bộ truyện này. Nhập ở biểu mẫu phía trên (ví dụ: 叔叔 → chú, 小姐 → tiểu thư, 少爷 → thiếu gia) để AI luôn xưng hô chuẩn xác.
                 </p>
               )}
@@ -1914,10 +1355,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               onDeleteHonorific={handleRemoveHonorificTerm}
               onMoveCharacterToHonorific={handleMoveSingleCharToHonorific}
               onMoveHonorificToCharacter={handleMoveSingleHonToCharacter}
-              onEditCharacter={(c) => {
-                setActiveCategoryTab("characters");
-                handleStartEditCharacter(c);
-              }}
               onEditHonorific={(h) => {
                 setActiveCategoryTab("honorifics");
                 handleStartEditHonorific(h);
@@ -1925,7 +1362,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
             />
           )}
         </div>
-      </div>
         </div>}
       </details>
     </div>

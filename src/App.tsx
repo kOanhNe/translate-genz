@@ -19,7 +19,7 @@ import {
   resolveCharacter,
   resolveRelationshipCharacters
 } from "./types";
-import type { DetectedTranslationMemory } from "./translationMemory";
+import { replaceStoryCharacters, type DetectedTranslationMemory } from "./translationMemory";
 import { STYLE_DEFINITIONS } from "./data";
 import { Header } from "./components/Header";
 import { TranslationPanel } from "./components/TranslationStudio/TranslationPanel";
@@ -274,12 +274,7 @@ export default function App() {
     updateStory((story) => {
       const previous = story.characters || emptyCharacters;
       const characters = typeof action === "function" ? action(previous) : action;
-      if (characters === previous) return story;
-      const linked = resolveRelationshipCharacters(story.characterRelationships || emptyRelationships, previous);
-      const characterRelationships = deduplicateRelationships(resolveRelationshipCharacters(linked, characters)).deduped;
-      const recentCharacters = [...new Set((story.recentCharacters || []).map((name) => resolveCharacter(characters, name)?.original)
-        .filter((name): name is string => Boolean(name)))];
-      return { ...story, characters, characterRelationships, recentCharacters };
+      return characters === previous ? story : replaceStoryCharacters(story, characters);
     });
   }, [updateStory]);
   const setHonorificTerms = useCallback((action: React.SetStateAction<HonorificTerm[]>) => {

@@ -8,7 +8,7 @@ export interface ApiMonitorProps {
 
 export const ApiMonitor: React.FC<ApiMonitorProps> = React.memo(({ apiLogs, apiMonitorStatus }) => {
   return (
-    <div className="border-t border-slate-850 bg-slate-950/70 p-4" id="api-monitor-container">
+    <div className="api-monitor" id="api-monitor-container">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div
@@ -31,25 +31,23 @@ export const ApiMonitor: React.FC<ApiMonitorProps> = React.memo(({ apiLogs, apiM
             />
           </div>
           <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--ink)]">
               Giám Sát API Thời Gian Thực (API Real-time Monitor)
             </span>
-            <p className="text-[10px] text-slate-500">
+            <p className="text-[10px]">
               Giám sát các phản hồi và tình trạng tải của server thời gian thực
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-4 text-[11px] font-mono text-slate-400 bg-slate-900/50 px-3 py-1.5 rounded-lg border border-slate-800">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono bg-[var(--surface-raised)] px-3 py-1.5 rounded-lg border border-[var(--border)]">
             <div>
-              Kênh truyền: <span className="text-purple-400 font-bold">Dual-Model REST</span>
+              Kênh truyền: <span className="text-[var(--accent)] font-bold">Dual-Model REST</span>
             </div>
-            <div className="h-3 w-px bg-slate-800" />
             <div>
-              Lưu lượng: <span className="text-indigo-400 font-bold">{apiLogs.length} req</span>
+              Lưu lượng: <span className="text-[var(--accent)] font-bold">{apiLogs.length} req</span>
             </div>
-            <div className="h-3 w-px bg-slate-800" />
             <div>
               Tình trạng:{" "}
               <span
@@ -88,7 +86,7 @@ export const ApiMonitor: React.FC<ApiMonitorProps> = React.memo(({ apiLogs, apiM
             }`}
           >
             <div className="flex items-center gap-1.5 truncate">
-              <span className="text-[9px] text-slate-500 shrink-0">{log.timestamp}</span>
+              <span className="text-[9px] text-[var(--muted)] shrink-0">{log.timestamp}</span>
               <span className="font-bold shrink-0">{log.endpoint}</span>
               <span className="truncate opacity-80">{log.message}</span>
             </div>
@@ -108,7 +106,7 @@ export const ApiMonitor: React.FC<ApiMonitorProps> = React.memo(({ apiLogs, apiM
           </div>
         ))}
         {apiLogs.length === 0 && (
-          <div className="col-span-full py-2.5 text-center text-xs text-slate-600 italic">
+          <div className="col-span-full py-2.5 text-center text-xs italic">
             Chưa có giao dịch API nào phát sinh. Bắt đầu dịch để quan sát tín hiệu thời gian thực...
           </div>
         )}

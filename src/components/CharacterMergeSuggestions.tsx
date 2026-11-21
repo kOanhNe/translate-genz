@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { CharacterName, memoryKey } from "../types";
-import { Sparkles, Merge, Check, X, ArrowRight, Zap, Layers, Undo2 } from "lucide-react";
 
 export interface CharacterMergeSuggestion {
   id: string;
@@ -65,7 +64,7 @@ export function detectMergeSuggestions(
       const normMappedA = a.mapped;
       const normMappedB = b.mapped;
 
-      const pairId = [normOrigA, normOrigB].sort().join("::");
+      const pairId = JSON.stringify([i, j, normOrigA, normOrigB]);
       if (dismissedPairIds.has(pairId)) continue;
 
       let matched = false;
@@ -150,266 +149,90 @@ export function detectMergeSuggestions(
   return suggestions.sort((a, b) => b.matchScore - a.matchScore);
 }
 
-interface Props {
-  characterNames: CharacterName[];
-  onMerge: (keptCharacter: CharacterName, removedOriginal: string) => void;
-  onMergeAll: (merges: { keptCharacter: CharacterName; removedOriginal: string }[]) => void;
-  onUndo?: () => void;
-  canUndo?: boolean;
-  lastMergeDesc?: string | null;
-  showEmpty?: boolean;
+export interface CharacterMerge {
+  keep: CharacterName;
+  remove: CharacterName;
+  suggested?: Pick<CharacterName, "mapped" | "role">;
 }
 
-export const CharacterMergeSuggestions: React.FC<Props> = ({
+function suggestedMerge(pair: CharacterMergeSuggestion): CharacterMerge {
+  return {
+    keep: pair.charA,
+    remove: pair.charB,
+    suggested: { mapped: pair.suggestedMapped, role: pair.suggestedRole }
+  };
+}
+
+export function CharacterMergeSuggestions({
   characterNames,
-  onMerge,
-  onMergeAll,
-  onUndo,
-  canUndo = false,
-  lastMergeDesc = null,
-  showEmpty = false,
-}) => {
-  const [dismissedPairIds, setDismissedPairIds] = useState<Set<string>>(new Set());
-  const [isExpanded, setIsExpanded] = useState<boolean>(true);
+  onMerge
+}: {
+  characterNames: CharacterName[];
+  onMerge: (merges: CharacterMerge[]) => void;
+}) {
+  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  const suggestions = useMemo(() => detectMergeSuggestions(characterNames, dismissed), [characterNames, dismissed]);
 
-  const suggestions = useMemo(() => detectMergeSuggestions(characterNames, dismissedPairIds), [characterNames, dismissedPairIds]);
-
-  if (suggestions.length === 0) {
-    return showEmpty ? <div className="py-3 text-sm text-slate-300">
-      <p>Chưa thấy tên nào cần kiểm tra.</p>
-      {canUndo && <button type="button" className="underline" onClick={onUndo}>Hoàn tác lần gộp vừa rồi</button>}
-    </div> : null;
+  const batch: CharacterMerge[] = [];
+  const used = new Set<CharacterName>();
+  for (const pair of suggestions) {
+    if (used.has(pair.charA) || used.has(pair.charB)) continue;
+    used.add(pair.charA);
+    used.add(pair.charB);
+    batch.push(suggestedMerge(pair));
   }
 
-  const handleDismiss = (id: string) => {
-    setDismissedPairIds((prev) => {
-      const next = new Set(prev);
-      next.add(id);
-      return next;
-    });
-  };
-
-  const handleBatchMergeAll = () => {
-    const mergeOps: { keptCharacter: CharacterName; removedOriginal: string }[] = [];
-    const processedOriginals = new Set<string>();
-
-    for (const sug of suggestions) {
-      if (processedOriginals.has(sug.charA.original) || processedOriginals.has(sug.charB.original)) {
-        continue;
-      }
-
-      // Pick charA as main target with smart merged mapped & role
-      const mergedChar: CharacterName = {
-        ...sug.charA,
-        mapped: sug.suggestedMapped,
-        role: sug.suggestedRole,
-        manuallyEdited: true,
-        mappedManuallyEdited: sug.charA.mappedManuallyEdited || sug.charB.mappedManuallyEdited,
-      };
-
-      mergeOps.push({
-        keptCharacter: mergedChar,
-        removedOriginal: sug.charB.original,
-      });
-
-      processedOriginals.add(sug.charB.original);
-      processedOriginals.add(sug.charA.original);
-    }
-
-    if (mergeOps.length > 0) {
-      onMergeAll(mergeOps);
-    }
-  };
-
   return (
-    <div className="bg-gradient-to-r from-amber-950/40 via-purple-950/30 to-slate-900/60 border border-amber-500/40 rounded-xl p-3.5 space-y-3 shadow-xl animate-fadeIn">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-900/40 pb-2.5">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 bg-amber-500/20 text-amber-300 rounded-lg border border-amber-500/30 animate-pulse">
-            <Layers className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-extrabold text-amber-200 uppercase tracking-wider">
-                Gợi Ý Hợp Nhất Nhân Vật Tự Động
-              </span>
-              <span className="text-[10px] bg-amber-400 text-slate-950 font-black px-2 py-0.5 rounded-full">
-                {suggestions.length} gợi ý
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-300">
-              Phát hiện tên gốc hoặc tên dịch tương tự nhau trong cơ sở dữ liệu.
-            </p>
-          </div>
+    <div className="sheet-merge">
+      <div className="sheet-merge-header">
+        <div>
+          <h3>Gợi ý hợp nhất tên</h3>
+          <p>Tên gốc của dòng được gộp sẽ trở thành biệt danh của nhân vật được giữ.</p>
         </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {canUndo && onUndo && (
-            <button
-              type="button"
-              onClick={onUndo}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-950/70 hover:bg-rose-900/90 border border-rose-600/60 text-rose-200 text-xs font-extrabold rounded-lg shadow-md transition-all cursor-pointer active:scale-95"
-              title={lastMergeDesc ? `Hoàn tác thao tác: ${lastMergeDesc}` : "Hoàn tác hợp nhất nhân vật vừa thực hiện"}
-            >
-              <Undo2 className="w-3.5 h-3.5 text-rose-300" />
-              <span>Hoàn Tác (Undo) ↺</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleBatchMergeAll}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 text-xs font-black rounded-lg shadow-md transition-all cursor-pointer active:scale-95"
-          >
-            <Zap className="w-3.5 h-3.5 fill-current" />
-            <span>Hợp Nhất Tất Cả ({suggestions.length})</span>
+        {batch.length > 1 && (
+          <button type="button" className="sheet-button" onClick={() => onMerge(batch)}>
+            Hợp nhất {batch.length} cặp
           </button>
-
-          <button
-            type="button"
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="text-slate-400 hover:text-slate-200 text-xs font-semibold px-2 py-1 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            {isExpanded ? "Thu gọn" : "Mở rộng"}
-          </button>
-        </div>
+        )}
       </div>
-
-      {/* Suggestions List */}
-      {isExpanded && (
-        <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-          {suggestions.map((sug) => (
-            <div
-              key={sug.id}
-              className="p-3 bg-slate-950/80 border border-amber-900/30 rounded-lg text-xs space-y-2.5 hover:border-amber-500/40 transition-all"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-850 pb-2">
-                <span className="text-[10px] text-amber-400 font-bold bg-amber-950/60 px-2 py-0.5 rounded border border-amber-900/50 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-amber-300" />
-                  {sug.reason}
-                </span>
-
-                <span className="text-[10px] text-slate-400 font-mono">
-                  Mức tương đồng: <strong className="text-emerald-400">{sug.matchScore}%</strong>
-                </span>
+      {suggestions.length === 0 ? (
+        <p className="sheet-merge-empty" role="status">Chưa thấy tên tương đồng cần kiểm tra.</p>
+      ) : (
+        <ul className="sheet-merge-list">
+          {suggestions.map((pair) => (
+            <li key={pair.id}>
+              <div className="sheet-merge-reason">
+                <span>{pair.reason}</span>
+                <strong>{pair.matchScore}%</strong>
               </div>
-
-              {/* Side by side comparison */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {/* Entry A */}
-                <div className="p-2.5 bg-slate-900/70 border border-slate-800 rounded-lg space-y-1">
-                  <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span className="font-semibold text-purple-300">Nhân vật A</span>
-                    {sug.charA.source && (
-                      <span className="bg-slate-800 px-1.5 py-0.2 rounded text-[9px] uppercase">
-                        {sug.charA.source}
-                      </span>
+              <div className="sheet-merge-pair">
+                {[pair.charA, pair.charB].map((person, index) => (
+                  <div key={index} className="sheet-merge-person">
+                    <p><strong>{person.mapped}</strong> <span>{person.original}</span></p>
+                    {(person.role || person.thirdPerson) && (
+                      <p className="text-memory-muted">{[person.role, person.thirdPerson].filter(Boolean).join(" · ")}</p>
                     )}
+                    <button type="button" className="sheet-button"
+                      aria-label={`Gộp và giữ ${person.mapped} (${person.original})`}
+                      onClick={() => onMerge([{ keep: person, remove: index === 0 ? pair.charB : pair.charA }])}>
+                      Gộp và giữ tên này
+                    </button>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-purple-200 font-bold bg-purple-950/60 px-2 py-0.5 rounded border border-purple-900/40">
-                      {sug.charA.original}
-                    </span>
-                    <ArrowRight className="w-3 h-3 text-slate-500 shrink-0" />
-                    <span className="font-bold text-emerald-300 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-                      {sug.charA.mapped}
-                    </span>
-                  </div>
-                  {sug.charA.role && sug.charA.role !== "Chưa rõ" && (
-                    <div className="text-[10px] text-slate-400">
-                      🎭 Vai trò: <span className="text-slate-200">{sug.charA.role}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Entry B */}
-                <div className="p-2.5 bg-slate-900/70 border border-slate-800 rounded-lg space-y-1">
-                  <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span className="font-semibold text-indigo-300">Nhân vật B</span>
-                    {sug.charB.source && (
-                      <span className="bg-slate-800 px-1.5 py-0.2 rounded text-[9px] uppercase">
-                        {sug.charB.source}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-indigo-200 font-bold bg-indigo-950/60 px-2 py-0.5 rounded border border-indigo-900/40">
-                      {sug.charB.original}
-                    </span>
-                    <ArrowRight className="w-3 h-3 text-slate-500 shrink-0" />
-                    <span className="font-bold text-emerald-300 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-                      {sug.charB.mapped}
-                    </span>
-                  </div>
-                  {sug.charB.role && sug.charB.role !== "Chưa rõ" && (
-                    <div className="text-[10px] text-slate-400">
-                      🎭 Vai trò: <span className="text-slate-200">{sug.charB.role}</span>
-                    </div>
-                  )}
-                </div>
+                ))}
               </div>
-
-              {/* Action options */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {/* Keep A */}
-                  <button
-                    type="button"
-                    onClick={() => onMerge(sug.charA, sug.charB.original)}
-                    className="flex items-center gap-1 px-2.5 py-1 bg-purple-900/40 hover:bg-purple-800/60 border border-purple-700/60 text-purple-200 text-[11px] font-bold rounded cursor-pointer transition-colors"
-                    title={`Giữ tên gốc "${sug.charA.original}" và dịch "${sug.charA.mapped}"`}
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>Giữ A ({sug.charA.mapped})</span>
-                  </button>
-
-                  {/* Keep B */}
-                  <button
-                    type="button"
-                    onClick={() => onMerge(sug.charB, sug.charA.original)}
-                    className="flex items-center gap-1 px-2.5 py-1 bg-indigo-900/40 hover:bg-indigo-800/60 border border-indigo-700/60 text-indigo-200 text-[11px] font-bold rounded cursor-pointer transition-colors"
-                    title={`Giữ tên gốc "${sug.charB.original}" và dịch "${sug.charB.mapped}"`}
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>Giữ B ({sug.charB.mapped})</span>
-                  </button>
-
-                  {/* Smart Merge */}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onMerge(
-                        {
-                          ...sug.charA,
-                          mapped: sug.suggestedMapped,
-                          role: sug.suggestedRole,
-                          manuallyEdited: true,
-                        },
-                        sug.charB.original
-                      )
-                    }
-                    className="flex items-center gap-1 px-2.5 py-1 bg-emerald-900/40 hover:bg-emerald-800/60 border border-emerald-700/60 text-emerald-200 text-[11px] font-bold rounded cursor-pointer transition-colors"
-                    title={`Gộp tên dịch "${sug.suggestedMapped}" & vai trò "${sug.suggestedRole}"`}
-                  >
-                    <Merge className="w-3 h-3" />
-                    <span>Gộp Thông Minh</span>
-                  </button>
-                </div>
-
-                {/* Dismiss */}
-                <button
-                  type="button"
-                  onClick={() => handleDismiss(sug.id)}
-                  className="flex items-center gap-1 px-2 py-1 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 text-[10px] font-semibold rounded cursor-pointer transition-colors"
-                >
-                  <X className="w-3 h-3" /> Bỏ qua
+              <div className="sheet-merge-actions">
+                <button type="button" className="quiet-button" onClick={() => onMerge([suggestedMerge(pair)])}>
+                  Dùng đề xuất · {pair.suggestedMapped}
+                </button>
+                <button type="button" className="quiet-button"
+                  onClick={() => setDismissed((current) => new Set([...current, pair.id]))}>
+                  Bỏ qua cặp này
                 </button>
               </div>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </div>
   );
-};
+}
