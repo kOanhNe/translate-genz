@@ -1,0 +1,12 @@
+[project]
+name = "video-ocr-srt"
+version = "0.1.0"
+description = "Extract visible Chinese text from videos into SRT subtitles."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2,<3",
+    "onnxruntime>=1.20,<2",
+    "opencv-python-headless>=4.10,<5",
+    "pillow>=11,<13",
+    "rapidocr>=3.9,<4",
+]
