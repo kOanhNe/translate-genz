@@ -35,40 +35,13 @@ import {
   isBarePronoun,
   isKinshipOrHonorificTerm,
   memoryKey,
-  normalizeAliases,
   deduplicateRelationships
 } from "../../types";
-import type { CharacterMerge } from "../CharacterMergeSuggestions";
 import { RelationshipMatrix } from "./RelationshipMatrix";
 import { UnifiedCharacterTable } from "./UnifiedCharacterTable";
 import { getStoriesBackup, normalizeStoryData, saveStoriesBackup } from "../../services/storage";
 import { StoryMemorySheet, type MemorySheet } from "./StoryMemorySheet";
-import { moveCharacterToStoryTerm, replaceStoryCharacters, type DetectedTranslationMemory } from "../../translationMemory";
-
-function mergeConfirmedCharacter(kept: CharacterName, removed: CharacterName): CharacterName {
-  const reference = removed.thirdPersonManuallyEdited && !kept.thirdPersonManuallyEdited ? removed : kept;
-  return {
-    ...kept,
-    aliases: normalizeAliases([...(kept.aliases || []), removed.original, ...(removed.aliases || [])], kept.original),
-    thirdPerson: reference.thirdPersonManuallyEdited ? reference.thirdPerson : reference.thirdPerson || removed.thirdPerson,
-    thirdPersonManuallyEdited: reference.thirdPersonManuallyEdited,
-    aliasesManuallyEdited: kept.aliasesManuallyEdited || removed.aliasesManuallyEdited,
-    note: kept.note || removed.note
-  };
-}
-
-function applyCharacterMerge(people: CharacterName[], { keep, remove, suggested }: CharacterMerge): CharacterName[] {
-  const keepIndex = people.indexOf(keep);
-  const removeIndex = people.indexOf(remove);
-  if (keepIndex < 0 || removeIndex < 0 || keepIndex === removeIndex) return people;
-  const kept = suggested ? {
-    ...keep, ...suggested, manuallyEdited: true,
-    mappedManuallyEdited: keep.mappedManuallyEdited || remove.mappedManuallyEdited,
-    roleManuallyEdited: keep.roleManuallyEdited || remove.roleManuallyEdited
-  } : keep;
-  const merged = mergeConfirmedCharacter(kept, remove);
-  return people.map((person, index) => index === keepIndex ? merged : person).filter((_, index) => index !== removeIndex);
-}
+import { mergeStoryCharacterPairs, moveCharacterToStoryTerm, type CharacterMerge, type DetectedTranslationMemory } from "../../translationMemory";
 
 type CharacterRecords = Pick<Story, "characters" | "characterRelationships" | "recentCharacters">;
 
@@ -494,11 +467,11 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
 
   const handleMergeCharacters = (merges: CharacterMerge[]) => {
     if (activeStory?.id !== activeStoryId) return 0;
-    const characters = merges.reduce(applyCharacterMerge, activeStory.characters);
-    const count = activeStory.characters.length - characters.length;
+    const mergedStory = mergeStoryCharacterPairs(activeStory, merges);
+    const count = activeStory.characters.length - mergedStory.characters.length;
     if (!count) return 0;
     const before = getCharacterRecords(activeStory);
-    const after = getCharacterRecords(replaceStoryCharacters(activeStory, characters));
+    const after = getCharacterRecords(mergedStory);
     setStories((current) => current.map((story) => story.id === activeStoryId && sameCharacterRecords(story, before)
       ? { ...story, ...after }
       : story));

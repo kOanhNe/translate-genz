@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { BookOpen, ChevronLeft, ChevronRight, Merge, Pencil, Plus, Search, Settings2, Trash2, Undo2, X } from "lucide-react";
-import { CharacterMergeSuggestions, type CharacterMerge } from "../CharacterMergeSuggestions";
+import { CharacterMergeSuggestions } from "../CharacterMergeSuggestions";
+import type { CharacterMerge } from "../../translationMemory";
 import {
   getCanonicalPairKey, isBarePronoun, isKinshipOrHonorificTerm, memoryKey, normalizeAliases,
   resolveCharacter, STORY_TERM_KINDS, type CharacterName, type CharacterRelationship, type Story, type StoryTerm
@@ -323,7 +324,7 @@ export function StoryMemorySheet({
             }}><Undo2 size={15} /> Hoàn tác gộp</button>}
             <button type="button" className="sheet-button" disabled={Boolean(draft)} aria-expanded={showMerge}
               aria-controls={mergePanelId} onClick={() => setShowMerge((open) => !open)}>
-              <Merge size={15} /> Kiểm tra tên trùng
+              <Merge size={15} /> Gộp tên trùng
             </button>
           </>}
           <button type="button" className="primary-button" disabled={Boolean(draft)} onClick={() => startDraft()}><Plus size={15} /> Thêm dòng</button>
@@ -332,10 +333,11 @@ export function StoryMemorySheet({
       {sheet === "people" && <div id={mergePanelId} hidden={!showMerge}>
         {showMerge && <CharacterMergeSuggestions characterNames={people} onMerge={(merges) => {
           const count = onMergeCharacters(merges);
-          if (!count) return;
-          setNotice(`Đã hợp nhất ${count} cặp nhân vật.`);
+          if (!count) return 0;
+          setNotice(`Đã gộp ${count} cặp nhân vật.`);
           setQuery("");
           setPage(0);
+          return count;
         }} />}
       </div>}
       <div className="sheet-scroll" tabIndex={0} aria-label="Bảng có thể cuộn ngang">

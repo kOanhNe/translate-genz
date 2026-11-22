@@ -30,6 +30,33 @@ export function replaceStoryCharacters(story: Story, characters: CharacterName[]
   return { ...story, characters, characterRelationships, recentCharacters };
 }
 
+export interface CharacterMerge {
+  keep: CharacterName;
+  remove: CharacterName;
+}
+
+export function mergeStoryCharacterPairs(story: Story, pairs: CharacterMerge[]): Story {
+  const characters = pairs.reduce((people, { keep, remove }) => {
+    if (keep === remove || !people.includes(keep) || !people.includes(remove)) return people;
+    const thirdPerson = remove.thirdPersonManuallyEdited && !keep.thirdPersonManuallyEdited ? remove : keep;
+    const role = keep.roleManuallyEdited || (keep.role && keep.role !== "Chưa rõ") || !remove.role ? keep : remove;
+    const notes = [...new Set([keep.note, remove.note].filter(Boolean))];
+    const merged: CharacterName = {
+      ...keep,
+      mappedManuallyEdited: true,
+      role: role.role,
+      roleManuallyEdited: role.roleManuallyEdited,
+      aliases: normalizeAliases([...(keep.aliases || []), remove.original, ...(remove.aliases || [])], keep.original),
+      aliasesManuallyEdited: keep.aliasesManuallyEdited || remove.aliasesManuallyEdited,
+      thirdPerson: thirdPerson.thirdPersonManuallyEdited ? thirdPerson.thirdPerson : thirdPerson.thirdPerson || remove.thirdPerson,
+      thirdPersonManuallyEdited: thirdPerson.thirdPersonManuallyEdited,
+      note: notes.join(" · ") || undefined
+    };
+    return people.filter((person) => person !== remove).map((person) => person === keep ? merged : person);
+  }, story.characters);
+  return replaceStoryCharacters(story, characters);
+}
+
 function reconcileRelationships(relationships: CharacterRelationship[], before: CharacterName[], people: CharacterName[]) {
   const linked = resolveRelationshipCharacters(relationships, before);
   const resolved = resolveRelationshipCharacters(linked, people);

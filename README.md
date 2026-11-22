@@ -72,7 +72,9 @@ Mở **Bộ nhớ truyện** và chọn hồ sơ đang dịch. Nút **Quản lý
 
 Ví dụ, Trần Uyên nói với Thiên Hạ **ta – nàng**, chiều ngược lại **ta – chàng**. Có thể lưu ngôi ba của Trần Uyên là `hắn / chàng ấy` và của Thiên Hạ là `nàng ấy`. Sửa cột ngôi ba trong bảng xưng hô sẽ cập nhật hồ sơ của người tương ứng.
 
-Khi bật **Tự lưu mục AI phát hiện**, ứng dụng bổ sung các mục có căn cứ sau mỗi lượt dịch. Các cách dịch và xưng hô đã sửa tay được ưu tiên. Trong bảng **Nhân vật**, bấm nút cây bút để chỉnh sửa hoặc chuyển một mục phân loại sai sang **Thuật ngữ truyện**. Bảng Thuật ngữ có bộ lọc **Vật phẩm / phần thưởng**. Dùng **Kiểm tra tên trùng** để xem từng cặp và chọn tên giữ lại. Tên gốc được gộp trở thành biệt danh và các cặp xưng hô chuyển về nhân vật được giữ. Dùng **Hoàn tác gộp** trước khi lưu thay đổi mới vào bảng Nhân vật hoặc Xưng hô.
+Khi bật **Tự lưu mục AI phát hiện**, ứng dụng bổ sung các mục có căn cứ sau mỗi lượt dịch. Các cách dịch và xưng hô đã sửa tay được ưu tiên. Trong bảng **Nhân vật**, bấm nút cây bút để chỉnh sửa hoặc chuyển một mục phân loại sai sang **Thuật ngữ truyện**. Bảng Thuật ngữ có bộ lọc **Vật phẩm / phần thưởng**.
+
+Mở **Gộp tên trùng** trong bảng **Nhân vật** để duyệt các cặp. Chọn dòng giữ lại rồi bấm **Gộp cặp này**. Tên gốc khác và biệt danh được lưu vào dòng giữ lại, kèm ngôi ba, ghi chú và liên kết xưng hô. Dùng **Hoàn tác gộp** trước khi lưu thay đổi mới vào bảng Nhân vật hoặc Xưng hô.
 
 ### Lưu trữ, sao lưu và chuyển máy
 

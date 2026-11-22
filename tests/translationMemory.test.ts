@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTranslationMemory, moveCharacterToStoryTerm, separateStoryItems } from "../src/translationMemory";
+import { createTranslationMemory, mergeStoryCharacterPairs, moveCharacterToStoryTerm, separateStoryItems } from "../src/translationMemory";
 import { mergeDetectedCharacters, mergeDetectedRelationships, resolveRelationshipCharacters } from "../src/types";
 import type { CharacterName, CharacterRelationship, Story } from "../src/types";
 
@@ -39,6 +39,37 @@ test("an existing alias resolves to the saved character and manual fields surviv
     characterNames: [wan, { ...chen, aliases: ["阿晚"] }], honorificTerms: [], characterRelationships: []
   });
   assert.doesNotMatch(ambiguous.prompt(), /"阿晚"/);
+});
+
+test("merging two names keeps the chosen spelling and reconnects both directions of address", () => {
+  const keep: CharacterName = { ...wan, note: "Bạn thời nhỏ" };
+  const duplicate: CharacterName = {
+    original: "林 晚", mapped: "Lâm Uyển", aliases: ["晚儿"], thirdPerson: "nàng ấy", thirdPersonManuallyEdited: true,
+    role: "Nữ chính", note: "Từng sống ở Vân Thành"
+  };
+  const story: Story = {
+    id: "merge", name: "Truyện", genre: "auto", pronoun: "auto", customPronoun: "",
+    characters: [keep, duplicate, chen], recentCharacters: [duplicate.original, keep.original],
+    characterRelationships: [
+      { id: "manual", personA: duplicate.mapped, personB: chen.mapped, aToB: "ta - chàng", bToA: "ta - nàng", source: "manual" },
+      { id: "auto", personA: chen.mapped, personB: keep.mapped, aToB: "tôi - cậu", source: "auto" },
+      { id: "self", personA: keep.mapped, personB: duplicate.mapped, aToB: "ta - ngươi" }
+    ]
+  };
+  const merged = mergeStoryCharacterPairs(story, [{ keep, remove: duplicate }]);
+  assert.deepEqual(merged.characters.map(({ original, mapped }) => [original, mapped]), [["林晚", "Lâm Vãn"], ["陆沉", "Lục Trầm"]]);
+  assert.deepEqual(merged.characters[0].aliases, ["阿晚", "林 晚", "晚儿"]);
+  assert.equal(merged.characters[0].thirdPerson, "nàng ấy");
+  assert.equal(merged.characters[0].role, "Nữ chính");
+  assert.equal(merged.characters[0].note, "Bạn thời nhỏ · Từng sống ở Vân Thành");
+  assert.deepEqual(merged.recentCharacters, [keep.original]);
+  assert.deepEqual(merged.characterRelationships?.map(({ id, personA, personAOriginal, aToB, bToA }) =>
+    ({ id, personA, personAOriginal, aToB, bToA })),
+    [{ id: "manual", personA: keep.mapped, personAOriginal: keep.original, aToB: "ta - chàng", bToA: "ta - nàng" }]);
+
+  const learned = mergeDetectedCharacters(merged.characters, [{ ...duplicate, thirdPerson: "cô ta" }]);
+  assert.equal(learned, merged.characters);
+  assert.equal(mergeStoryCharacterPairs(merged, [{ keep, remove: duplicate }]), merged);
 });
 
 test("a learned reverse row cannot replace a manually saved relation", () => {

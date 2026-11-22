@@ -364,12 +364,14 @@ body {
 .sheet-merge-empty { padding-top: 10px; }
 .sheet-merge-review { margin-top: 10px; padding: 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
 .sheet-merge-reason { margin-bottom: 8px; color: var(--muted); }
-.sheet-merge-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.sheet-merge-person { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 9px; border-radius: 7px; background: var(--surface-raised); overflow-wrap: anywhere; }
-.sheet-merge-person p:first-child > span { color: var(--accent); margin-left: 5px; }
-.sheet-merge-person button { margin-top: auto; color: var(--accent); white-space: normal; }
-.sheet-merge-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: 5px; }
-.sheet-merge-actions button { white-space: normal; overflow-wrap: anywhere; }
+.sheet-merge-pair { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sheet-merge-pair legend { margin-bottom: 6px; font-weight: 650; }
+.sheet-merge-person { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); overflow-wrap: anywhere; cursor: pointer; }
+.sheet-merge-person[data-selected="true"] { border-color: var(--accent); background: var(--accent-fill); }
+.sheet-merge-name { display: flex; align-items: baseline; gap: 6px; max-width: 100%; }
+.sheet-merge-name input { flex-shrink: 0; accent-color: var(--accent); }
+.sheet-merge-name [lang="zh"] { color: var(--accent); }
+.sheet-merge-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 9px; }
 .sheet-scroll { overflow: auto; max-width: 100%; max-height: 58vh; border-block: 1px solid var(--border); }
 .sheet-scroll:focus-visible, .memory-table-scroll:focus-visible { outline-offset: -2px; }
 .sheet-grid { width: 100%; min-width: 680px; font-size: 13px; text-align: left; border-collapse: separate; border-spacing: 0; }
