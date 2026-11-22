@@ -1,4 +1,5 @@
 import localforage from "localforage";
+import { separateStoryItems } from "../translationMemory";
 import { Story, CharacterName, sanitizeVietnameseNote, deduplicateRelationships, memoryKey, normalizeAliases, resolveRelationshipCharacters, mergeStoryTerms } from "../types";
 
 // Configure localforage instance with IndexedDB primary driver
@@ -17,12 +18,13 @@ export function normalizeStoryData(stories: Story[]): Story[] {
       thirdPerson: typeof character.thirdPerson === "string" ? character.thirdPerson.trim() || undefined : undefined
     }));
     const relationships = resolveRelationshipCharacters(story.characterRelationships || [], characters);
-    return {
+    return separateStoryItems({
       ...story, characters,
+      name: typeof story.name === "string" && story.name.trim() ? story.name : "Truyện chưa đặt tên",
       characterRelationships: deduplicateRelationships(relationships).deduped,
       glossary: mergeStoryTerms([], Array.isArray(story.glossary) ? story.glossary : []),
       recentCharacters: Array.isArray(story.recentCharacters) ? [...new Set(story.recentCharacters.filter(memoryKey))].slice(0, 6) : []
-    };
+    });
   });
 }
 
@@ -131,11 +133,7 @@ export async function loadStoriesFromStorage(): Promise<Story[]> {
 }
 
 export async function saveStoriesToStorage(stories: Story[]): Promise<void> {
-  try {
-    await localforage.setItem("novelStories", stories);
-  } catch (error) {
-    console.error("Lỗi khi lưu danh sách truyện vào IndexedDB:", error);
-  }
+  await localforage.setItem("novelStories", stories);
 }
 
 export async function saveStoriesBackup(stories: Story[]): Promise<void> {
@@ -154,15 +152,11 @@ export async function loadActiveStoryIdFromStorage(): Promise<string> {
 }
 
 export async function saveActiveStoryIdToStorage(id: string): Promise<void> {
+  await localforage.setItem("activeStoryId", id);
   try {
-    await localforage.setItem("activeStoryId", id);
-    try {
-      localStorage.setItem("activeStoryId", id);
-    } catch {
-      // ignore
-    }
-  } catch (e) {
-    console.error("Lỗi khi lưu activeStoryId:", e);
+    localStorage.setItem("activeStoryId", id);
+  } catch {
+    // IndexedDB already has the active profile.
   }
 }
 

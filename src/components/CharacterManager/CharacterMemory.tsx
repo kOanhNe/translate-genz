@@ -43,7 +43,7 @@ import { RelationshipMatrix } from "./RelationshipMatrix";
 import { UnifiedCharacterTable } from "./UnifiedCharacterTable";
 import { getStoriesBackup, normalizeStoryData, saveStoriesBackup } from "../../services/storage";
 import { StoryMemorySheet, type MemorySheet } from "./StoryMemorySheet";
-import { replaceStoryCharacters, type DetectedTranslationMemory } from "../../translationMemory";
+import { moveCharacterToStoryTerm, replaceStoryCharacters, type DetectedTranslationMemory } from "../../translationMemory";
 
 function mergeConfirmedCharacter(kept: CharacterName, removed: CharacterName): CharacterName {
   const reference = removed.thirdPersonManuallyEdited && !kept.thirdPersonManuallyEdited ? removed : kept;
@@ -86,6 +86,7 @@ function sameCharacterRecords(story: Story, records: CharacterRecords) {
 export interface CharacterMemoryProps {
   sheet: MemorySheet;
   onSheetChange: (sheet: MemorySheet) => void;
+  onManageProfiles: () => void;
   stories: Story[];
   setStories: React.Dispatch<React.SetStateAction<Story[]>>;
   activeStoryId: string;
@@ -122,6 +123,7 @@ export interface CharacterMemoryProps {
 export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   sheet,
   onSheetChange,
+  onManageProfiles,
   stories,
   setStories,
   activeStoryId,
@@ -157,9 +159,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   const [showSettings, setShowSettings] = useState(false);
   const [showPlotMemory, setShowPlotMemory] = useState(false);
   const [showAdvancedTables, setShowAdvancedTables] = useState(false);
-  const [newStoryName, setNewStoryName] = useState("");
-  const [isEditingStoryName, setIsEditingStoryName] = useState(false);
-  const [editingStoryNameVal, setEditingStoryNameVal] = useState("");
   const [activeCategoryTab, setActiveCategoryTab] = useState<"honorifics" | "matrix" | "unified">("honorifics");
 
   // Move single character to honorifics
@@ -422,60 +421,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     onAddApiLog("Bài Học", "COPY", "Đã sao chép bài học nhân sinh!", "success");
   };
 
-  const handleAddNewStory = () => {
-    const name = newStoryName.trim();
-    if (!name) return;
-    const newId = "story-" + Date.now();
-    const newStory: Story = {
-      id: newId,
-      name,
-      genre: "auto",
-      pronoun: "auto",
-      customPronoun: "",
-      characters: [],
-      storySummary: "",
-      storyLessons: [],
-      lastLesson: "",
-      translationCount: 0,
-      autoUpdateMemory: true
-    };
-    setStories([...stories, newStory]);
-    setActiveStoryId(newId);
-    setNewStoryName("");
-    onAddApiLog("Quản lý Truyện", "STORY", `Đã tạo bộ truyện mới: "${name}"`, "success");
-  };
-
-  const handleDeleteStory = (idToDelete: string) => {
-    if (stories.length <= 1) {
-      alert("Bạn phải giữ lại ít nhất một câu chuyện/bộ dịch!");
-      return;
-    }
-    const filtered = stories.filter(s => s.id !== idToDelete);
-    setStories(filtered);
-    if (activeStoryId === idToDelete) {
-      setActiveStoryId(filtered[0].id);
-    }
-  };
-
-  const handleStartRenameStory = () => {
-    const active = stories.find(s => s.id === activeStoryId);
-    if (active) {
-      setEditingStoryNameVal(active.name);
-      setIsEditingStoryName(true);
-    }
-  };
-
-  const handleSaveRenameStory = () => {
-    const newName = editingStoryNameVal.trim();
-    if (!newName) return;
-    setStories(prev => prev.map(s => s.id === activeStoryId ? { ...s, name: newName } : s));
-    setIsEditingStoryName(false);
-  };
-
-  const handleCancelRenameStory = () => {
-    setIsEditingStoryName(false);
-  };
-
   const handleExportDataJSON = () => {
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(stories, null, 2));
     const downloadAnchor = document.createElement("a");
@@ -544,7 +489,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   };
 
   const handleRemoveCharacterName = (originalValue: string) => {
-    setCharacterNames(characterNames.filter((item) => item.original !== originalValue));
+    setCharacterNames((current) => current.filter((item) => item.original !== originalValue));
   };
 
   const handleMergeCharacters = (merges: CharacterMerge[]) => {
@@ -582,10 +527,12 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   return (
     <div className="memory-layout" id="character-memory-panel">
       <StoryMemorySheet
-        sheet={sheet} onSheetChange={onSheetChange}
+        sheet={sheet} onSheetChange={onSheetChange} onManageProfiles={onManageProfiles}
         stories={stories} activeStoryId={activeStoryId} setActiveStoryId={setActiveStoryId}
         people={characterNames} relationships={storyRelationships} glossary={glossary}
         setPeople={setCharacterNames}
+        onMovePersonToTerm={(person, kind) => setStories((current) => current.map((story) =>
+          story.id === activeStoryId ? moveCharacterToStoryTerm(story, person, kind) : story))}
         setRelationships={setCharacterRelationships || ((action) => handleSaveRelationships(
           typeof action === "function" ? action(storyRelationships) : action
         ))}
@@ -722,99 +669,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
       {/* Story Profile Management */}
       <div className="pt-4 border-t border-memory-line space-y-4">
         <div className="bg-memory-soft p-3 rounded-xl border border-memory-line space-y-3">
-          <h3 className="memory-section-title">Quản lý hồ sơ truyện</h3>
-
-          {isEditingStoryName ? (
-            <div className="flex items-center gap-1.5 w-full bg-memory-surface p-1.5 rounded-lg border border-memory-accent">
-              <input
-                type="text"
-                value={editingStoryNameVal}
-                onChange={(e) => setEditingStoryNameVal(e.target.value)}
-                aria-label="Tên hồ sơ truyện"
-                className="flex-1 bg-transparent focus:outline-none px-2 py-1 text-xs text-memory-ink outline-none w-full"
-                placeholder="Nhập tên truyện mới..."
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleSaveRenameStory();
-                  } else if (e.key === "Escape") {
-                    handleCancelRenameStory();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                onClick={handleSaveRenameStory}
-                className="p-1 px-2.5 bg-memory-action hover:bg-memory-action-hover text-white rounded font-bold text-xs transition-colors cursor-pointer flex items-center gap-1"
-                title="Lưu tên"
-              >
-                <Check className="w-3.5 h-3.5" /> Lưu
-              </button>
-              <button
-                type="button"
-                onClick={handleCancelRenameStory}
-                className="p-1 px-2.5 bg-memory-tint hover:bg-memory-tint text-memory-muted rounded text-xs transition-colors cursor-pointer"
-                title="Hủy"
-              >
-                Hủy
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="flex-1 flex items-center gap-2 flex-wrap min-w-0">
-                <span className="text-sm font-semibold wrap-anywhere">{activeStory?.name}</span>
-                <button
-                  type="button"
-                  onClick={handleStartRenameStory}
-                  className="px-2.5 py-1.5 bg-memory-surface border border-memory-line hover:bg-memory-tint text-memory-accent rounded transition-all cursor-pointer flex items-center justify-center gap-1"
-                  title="Đổi tên bộ truyện này"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Đổi tên truyện
-                </button>
-              </div>
-
-              {stories.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteStory(activeStoryId)}
-                  className="px-2.5 py-1.5 bg-memory-danger-fill text-memory-danger hover:bg-memory-danger-fill border border-memory-danger-line hover:border-memory-danger-line rounded text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer"
-                  title="Xóa bộ truyện này"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Xóa truyện
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Form to create a new Story profile */}
-          <div className="pt-2 border-t border-memory-line flex items-center gap-2">
-            <input
-              type="text"
-              aria-label="Tên truyện mới"
-              placeholder="Tên truyện mới"
-              value={newStoryName}
-              onChange={(e) => setNewStoryName(e.target.value)}
-              className="flex-1 min-w-0 bg-memory-surface border border-memory-line focus:border-memory-accent rounded px-2.5 py-1 text-xs text-memory-ink outline-none transition-colors"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleAddNewStory();
-                }
-              }}
-            />
-            <button
-              type="button"
-              onClick={handleAddNewStory}
-              disabled={!newStoryName.trim()}
-              className="px-3 py-1 bg-memory-action hover:bg-memory-action-hover disabled:opacity-30 disabled:cursor-not-allowed text-white rounded text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" /> Thêm mới
-            </button>
-          </div>
-
-          {/* Backup / Export / Import Tools */}
-          <div className="pt-2.5 border-t border-memory-line flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] text-memory-muted font-medium flex items-center gap-1">
               <FolderOpen className="w-3 h-3 text-memory-accent" /> Sao lưu dữ liệu truyện:
             </span>
@@ -1094,7 +949,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               className="memory-choice"
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>Tổng hợp và lọc trùng ({characterNames.length + storyHonorifics.length})</span>
+              <span>Đối chiếu danh xưng</span>
             </button>
           </nav>
 
@@ -1351,7 +1206,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
               characterNames={characterNames}
               honorificTerms={storyHonorifics}
               relationships={storyRelationships}
-              onDeleteCharacter={handleRemoveCharacterName}
               onDeleteHonorific={handleRemoveHonorificTerm}
               onMoveCharacterToHonorific={handleMoveSingleCharToHonorific}
               onMoveHonorificToCharacter={handleMoveSingleHonToCharacter}

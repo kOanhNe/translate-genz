@@ -12,6 +12,7 @@ import {
   resolveCharacter,
   resolveRelationshipCharacters,
   sanitizeVietnameseNote,
+  STORY_TERM_KINDS,
   type CharacterName,
   type CharacterRelationship,
   type HonorificTerm,
@@ -22,12 +23,65 @@ import {
 
 export function replaceStoryCharacters(story: Story, characters: CharacterName[]): Story {
   if (characters === story.characters) return story;
-  const linked = resolveRelationshipCharacters(story.characterRelationships || [], story.characters || []);
-  const characterRelationships = deduplicateRelationships(resolveRelationshipCharacters(linked, characters)).deduped;
+  const characterRelationships = reconcileRelationships(story.characterRelationships || [], story.characters || [], characters);
   const recentCharacters = [...new Set((story.recentCharacters || [])
     .map((name) => resolveCharacter(characters, name)?.original)
     .filter((name): name is string => Boolean(name)))];
   return { ...story, characters, characterRelationships, recentCharacters };
+}
+
+function reconcileRelationships(relationships: CharacterRelationship[], before: CharacterName[], people: CharacterName[]) {
+  const linked = resolveRelationshipCharacters(relationships, before);
+  const resolved = resolveRelationshipCharacters(linked, people);
+  const remaining = new Set(people.flatMap((person) => [person.original, ...(person.aliases || [])]).map(memoryKey));
+  const removed = new Set(before.map(({ original }) => memoryKey(original)).filter((key) => !remaining.has(key)));
+  return deduplicateRelationships(resolved.filter((row) =>
+    !removed.has(memoryKey(row.personAOriginal)) && !removed.has(memoryKey(row.personBOriginal)))).deduped;
+}
+
+function isConfirmedCharacter(person: CharacterName): boolean {
+  return person.source === "manual" || person.manuallyEdited === true || person.mappedManuallyEdited === true ||
+    person.roleManuallyEdited === true || person.aliasesManuallyEdited === true || person.thirdPersonManuallyEdited === true;
+}
+
+function inferItem(person: CharacterName): boolean {
+  const role = memoryKey(person.role);
+  if (/^(?:vật phẩm|pháp bảo|bảo vật|đan dược|vũ khí|binh khí|trang bị|phần thưởng|đạo cụ)(?:$|[\s:,(])/u.test(role)) return true;
+  if (/^(?:nhân vật|nam chính|nữ chính|nam phụ|nữ phụ|người|bạn|anh trai|em gái)(?:$|[\s:,(])/u.test(role)) return false;
+  return /(?:[补補靈灵]丹|丹[药藥瓶]|[药藥][剂劑]|[宝寶]箱|[护護]符|[宝寶][剑劍]|秘[笈籍]|[剑劍][谱譜]|[装裝][备備]|道具|法[宝寶]|[奖獎][励勵])$/u.test(person.original.trim());
+}
+
+function termFromCharacter(person: CharacterName, kind: StoryTerm["kind"], source: StoryTerm["source"]): StoryTerm {
+  return { original: person.original, mapped: person.mapped, kind, note: person.note || undefined, source };
+}
+
+export function moveCharacterToStoryTerm(story: Story, person: CharacterName, kind: StoryTerm["kind"]): Story {
+  if (!story.characters.includes(person)) return story;
+  const glossary = story.glossary || [];
+  const existing = glossary.find((term) => memoryKey(term.original) === memoryKey(person.original));
+  const term = existing ? { ...existing, kind, source: "manual" as const } : termFromCharacter(person, kind, "manual");
+  return {
+    ...replaceStoryCharacters(story, story.characters.filter((entry) => entry !== person)),
+    glossary: existing ? glossary.map((entry) => entry === existing ? term : entry) : mergeStoryTerms(glossary, [term])
+  };
+}
+
+function separateItems(people: CharacterName[], glossary: StoryTerm[]) {
+  const terms = new Set(glossary.filter((term) => term.kind !== "other" || term.source === "manual").map((term) => memoryKey(term.original)));
+  const items = people.filter((person) => person && memoryKey(person.original) && !isConfirmedCharacter(person) &&
+    (terms.has(memoryKey(person.original)) || inferItem(person)));
+  if (!items.length) return { people, glossary };
+  const excluded = new Set(items);
+  return {
+    people: people.filter((person) => !excluded.has(person)),
+    glossary: mergeStoryTerms(glossary, items.filter((person) => !terms.has(memoryKey(person.original)))
+      .map((person) => termFromCharacter(person, "item", "auto")))
+  };
+}
+
+export function separateStoryItems(story: Story): Story {
+  const { people, glossary } = separateItems(story.characters, story.glossary || []);
+  return people === story.characters ? story : { ...replaceStoryCharacters(story, people), glossary };
 }
 
 export interface DetectedTranslationMemory {
@@ -60,7 +114,8 @@ function cleanDetection(
   result: Partial<TranslateResponse>,
   sourceText: string,
   translatedText: string,
-  knownCharacters: CharacterName[]
+  knownCharacters: CharacterName[],
+  knownTerms: StoryTerm[]
 ): DetectedTranslationMemory {
   const source = memoryKey(sourceText);
   const translation = memoryKey(translatedText);
@@ -71,6 +126,17 @@ function cleanDetection(
   const detectedCharacters: CharacterName[] = [];
   const detectedHonorifics: HonorificTerm[] = [];
   const detectedRelationships: CharacterRelationship[] = [];
+  const groundedTerms = (Array.isArray(result.detectedTerms) ? result.detectedTerms : [])
+    .filter((term) => inSource(term?.original) && includesVietnamesePhrase(translation, term.mapped) &&
+      !isBarePronoun(term.original) && !isKinshipOrHonorificTerm(term.original) && Object.hasOwn(STORY_TERM_KINDS, term.kind))
+    .map((term): StoryTerm => ({
+      original: term.original.trim(), mapped: term.mapped.trim(), kind: term.kind,
+      note: typeof term.note === "string" ? term.note.trim().slice(0, 180) || undefined : undefined,
+      source: "auto"
+    }));
+  const termKeys = new Set([...knownTerms, ...groundedTerms.filter(({ kind }) => kind !== "other")]
+    .map(({ original }) => memoryKey(original)));
+  const inferredTerms: StoryTerm[] = [];
 
   function recordHonorific(item: HonorificTerm) {
     if (!inSource(item?.original) || isBarePronoun(item.original) || !includesVietnamesePhrase(translation, item.mapped)) return;
@@ -86,12 +152,20 @@ function cleanDetection(
     }
     if (isBarePronoun(item.mapped) || isKinshipOrHonorificTerm(item.mapped)) continue;
     const known = resolveCharacter(knownCharacters, item.original);
+    if (!known || !isConfirmedCharacter(known)) {
+      if (termKeys.has(memoryKey(item.original))) continue;
+      if (inSource(item.original) && includesVietnamesePhrase(translation, item.mapped) && inferItem(item)) {
+        inferredTerms.push(termFromCharacter(item, "item", "auto"));
+        termKeys.add(memoryKey(item.original));
+        continue;
+      }
+    }
     const original = known?.original || item.original.trim();
     const mapped = known?.mapped || (typeof item.mapped === "string" ? item.mapped.trim() : "");
     // An unregistered name needs a visible mention in the source and its name in the translation.
     if (!mapped || !(known ? appearsInSource(known) : inSource(original) && includesVietnamesePhrase(translation, mapped))) continue;
     const aliases = normalizeAliases(item.aliases, original).filter((alias) =>
-      inSource(alias) && source.replaceAll(memoryKey(original), "").includes(memoryKey(alias))
+      !termKeys.has(memoryKey(alias)) && inSource(alias) && source.replaceAll(memoryKey(original), "").includes(memoryKey(alias))
     );
     const thirdPerson = typeof item.thirdPerson === "string" ? item.thirdPerson.trim() : "";
     detectedCharacters.push({
@@ -105,9 +179,14 @@ function cleanDetection(
     });
   }
 
+  for (const person of detectedCharacters) {
+    person.aliases = person.aliases?.filter((alias) => !termKeys.has(memoryKey(alias)));
+  }
+
   for (const item of Array.isArray(result.detectedHonorifics) ? result.detectedHonorifics : []) recordHonorific(item);
 
-  const characters = mergeDetectedCharacters(knownCharacters, detectedCharacters);
+  const characters = mergeDetectedCharacters(knownCharacters.filter((person) =>
+    person && (isConfirmedCharacter(person) || !termKeys.has(memoryKey(person.original)))), detectedCharacters);
   for (const item of Array.isArray(result.detectedRelationships) ? result.detectedRelationships : []) {
     if (!memoryKey(item?.aToB)) continue;
     const a = resolveCharacter(characters, item.personA);
@@ -126,16 +205,8 @@ function cleanDetection(
     });
   }
 
-  const detectedTerms = (Array.isArray(result.detectedTerms) ? result.detectedTerms : [])
-    .filter((term) => inSource(term?.original) && includesVietnamesePhrase(translation, term.mapped) &&
-      !resolveCharacter(characters, term.original) && !isKinshipOrHonorificTerm(term.original))
-    .map((term): StoryTerm => ({
-      original: term.original,
-      mapped: term.mapped,
-      kind: term.kind,
-      note: typeof term.note === "string" ? term.note.trim().slice(0, 180) || undefined : undefined,
-      source: "auto"
-    }));
+  const detectedTerms = mergeStoryTerms([], [...groundedTerms.filter((term) =>
+    !resolveCharacter(characters, term.original)), ...inferredTerms]);
   const mentions = characters.flatMap((character) => {
     const names = [character.original, ...(character.aliases || [])].filter(inSource);
     return names.length ? [{ original: character.original, position: Math.max(...names.map((name) => source.lastIndexOf(memoryKey(name)))) }] : [];
@@ -145,10 +216,12 @@ function cleanDetection(
 }
 
 export function createTranslationMemory(saved: TranslationMemory) {
-  let characters = saved.characterNames;
+  const savedPeople = saved.characterNames.filter((person) => memoryKey(person?.original));
+  const separated = separateItems(savedPeople, mergeStoryTerms([], saved.glossary || []));
+  let characters = separated.people;
   let honorifics = saved.honorificTerms.filter((term) => memoryKey(term?.original) && !isBarePronoun(term.original));
-  let relationships = deduplicateRelationships(resolveRelationshipCharacters(saved.characterRelationships, characters)).deduped;
-  let glossary = mergeStoryTerms([], saved.glossary || []);
+  let relationships = reconcileRelationships(saved.characterRelationships, savedPeople, characters);
+  let glossary = separated.glossary;
   let recentCharacters = (saved.recentCharacters || []).filter((name) => memoryKey(name)).slice(0, 6);
   const detected: DetectedTranslationMemory = {
     detectedCharacters: [], detectedHonorifics: [], detectedRelationships: [], detectedTerms: [], recentCharacters
@@ -157,15 +230,22 @@ export function createTranslationMemory(saved: TranslationMemory) {
   return {
     detected,
     learn(result: Partial<TranslateResponse>, source: string, translation: string) {
-      const next = cleanDetection(result, source, translation, characters);
-      characters = mergeDetectedCharacters(characters, next.detectedCharacters);
+      const next = cleanDetection(result, source, translation, characters, glossary);
+      const previous = characters;
+      const combinedNames = mergeDetectedCharacters(characters, next.detectedCharacters);
       honorifics = mergeDetectedHonorifics(honorifics, next.detectedHonorifics);
-      relationships = mergeDetectedRelationships(relationships, next.detectedRelationships, characters);
       glossary = mergeStoryTerms(glossary, next.detectedTerms);
+      characters = separateItems(combinedNames, glossary).people;
+      if (characters !== combinedNames) relationships = reconcileRelationships(relationships, previous, characters);
+      relationships = mergeDetectedRelationships(relationships, next.detectedRelationships, characters);
       if (next.recentCharacters.length) recentCharacters = next.recentCharacters;
-      detected.detectedCharacters = mergeDetectedCharacters(detected.detectedCharacters, next.detectedCharacters);
+      const prior = detected.detectedCharacters;
+      const combinedDetected = mergeDetectedCharacters(prior, next.detectedCharacters);
+      detected.detectedCharacters = separateItems(combinedDetected, glossary).people;
       detected.detectedHonorifics = mergeDetectedHonorifics(detected.detectedHonorifics, next.detectedHonorifics);
-      detected.detectedRelationships = mergeDetectedRelationships(detected.detectedRelationships, next.detectedRelationships, characters);
+      const kept = combinedDetected === detected.detectedCharacters
+        ? detected.detectedRelationships : reconcileRelationships(detected.detectedRelationships, prior, characters);
+      detected.detectedRelationships = mergeDetectedRelationships(kept, next.detectedRelationships, characters);
       detected.detectedTerms = mergeStoryTerms(detected.detectedTerms, next.detectedTerms);
       detected.recentCharacters = recentCharacters;
     },

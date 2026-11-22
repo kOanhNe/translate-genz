@@ -173,66 +173,55 @@ export function CharacterMergeSuggestions({
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
   const suggestions = useMemo(() => detectMergeSuggestions(characterNames, dismissed), [characterNames, dismissed]);
 
-  const batch: CharacterMerge[] = [];
+  const pair = suggestions[0];
+  const exactPairs: CharacterMerge[] = [];
   const used = new Set<CharacterName>();
-  for (const pair of suggestions) {
-    if (used.has(pair.charA) || used.has(pair.charB)) continue;
-    used.add(pair.charA);
-    used.add(pair.charB);
-    batch.push(suggestedMerge(pair));
+  for (const match of suggestions) {
+    if (memoryKey(match.charA.original) !== memoryKey(match.charB.original) ||
+        used.has(match.charA) || used.has(match.charB)) continue;
+    used.add(match.charA);
+    used.add(match.charB);
+    exactPairs.push(suggestedMerge(match));
   }
 
   return (
     <div className="sheet-merge">
       <div className="sheet-merge-header">
         <div>
-          <h3>Gợi ý hợp nhất tên</h3>
-          <p>Tên gốc của dòng được gộp sẽ trở thành biệt danh của nhân vật được giữ.</p>
+          <h3>Kiểm tra từng cặp tên</h3>
+          {pair && <p>Còn {suggestions.length} cặp. Chọn tên giữ lại nếu hai dòng là cùng một người.</p>}
         </div>
-        {batch.length > 1 && (
-          <button type="button" className="sheet-button" onClick={() => onMerge(batch)}>
-            Hợp nhất {batch.length} cặp
+        {exactPairs.length > 1 && (
+          <button type="button" className="sheet-button" onClick={() => onMerge(exactPairs)}>
+            Gộp {exactPairs.length} cặp trùng tên gốc
           </button>
         )}
       </div>
-      {suggestions.length === 0 ? (
-        <p className="sheet-merge-empty" role="status">Chưa thấy tên tương đồng cần kiểm tra.</p>
-      ) : (
-        <ul className="sheet-merge-list">
-          {suggestions.map((pair) => (
-            <li key={pair.id}>
-              <div className="sheet-merge-reason">
-                <span>{pair.reason}</span>
-                <strong>{pair.matchScore}%</strong>
-              </div>
-              <div className="sheet-merge-pair">
-                {[pair.charA, pair.charB].map((person, index) => (
-                  <div key={index} className="sheet-merge-person">
-                    <p><strong>{person.mapped}</strong> <span>{person.original}</span></p>
-                    {(person.role || person.thirdPerson) && (
-                      <p className="text-memory-muted">{[person.role, person.thirdPerson].filter(Boolean).join(" · ")}</p>
-                    )}
-                    <button type="button" className="sheet-button"
-                      aria-label={`Gộp và giữ ${person.mapped} (${person.original})`}
-                      onClick={() => onMerge([{ keep: person, remove: index === 0 ? pair.charB : pair.charA }])}>
-                      Gộp và giữ tên này
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <div className="sheet-merge-actions">
-                <button type="button" className="quiet-button" onClick={() => onMerge([suggestedMerge(pair)])}>
-                  Dùng đề xuất · {pair.suggestedMapped}
-                </button>
-                <button type="button" className="quiet-button"
-                  onClick={() => setDismissed((current) => new Set([...current, pair.id]))}>
-                  Bỏ qua cặp này
+      {pair ? (
+        <div className="sheet-merge-review">
+          <p className="sheet-merge-reason">{pair.reason}</p>
+          <div className="sheet-merge-pair">
+            {[pair.charA, pair.charB].map((person, index) => (
+              <div key={index} className="sheet-merge-person">
+                <p><strong>{person.mapped}</strong> <span>{person.original}</span></p>
+                {(person.role || person.thirdPerson) && (
+                  <p className="text-memory-muted">{[person.role, person.thirdPerson].filter(Boolean).join(" · ")}</p>
+                )}
+                <button type="button" className="sheet-button"
+                  aria-label={`Gộp và giữ ${person.mapped} (${person.original})`}
+                  onClick={() => onMerge([{ keep: person, remove: index === 0 ? pair.charB : pair.charA }])}>
+                  Giữ tên này
                 </button>
               </div>
-            </li>
-          ))}
-        </ul>
-      )}
+            ))}
+          </div>
+          <div className="sheet-merge-actions">
+            <button type="button" className="quiet-button" onClick={() => setDismissed((current) => new Set([...current, pair.id]))}>
+              Bỏ qua cặp này
+            </button>
+          </div>
+        </div>
+      ) : <p className="sheet-merge-empty" role="status">Không còn cặp nào cần kiểm tra.</p>}
     </div>
   );
 }

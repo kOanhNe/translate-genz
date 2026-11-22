@@ -4,6 +4,7 @@ import {
   chineseGrammarHints, getReviewChanges, isCopiedChinese, readReviewedSubtitles, readReviewedText, readTranslationJson, TranslationOutputError
 } from "../src/translationReview";
 import { chineseVietnameseQuality } from "./fixtures/chineseVietnameseQuality";
+import { contentToneInstruction, groundedSlang, trendPassages, trendToneInstruction } from "../src/translationTone";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -15,10 +16,42 @@ test("rejects partial Gemini output even when the JSON can be parsed", () => {
   assert.throws(() => readTranslationJson({ text: "[]" }), TranslationOutputError);
 });
 
+test("reports an explicit provider block for input or generated output", () => {
+  assert.throws(() => readTranslationJson({ promptFeedback: { blockReason: "SAFETY" } }), /Gemini đã chặn/);
+  assert.throws(() => readTranslationJson({ candidates: [{ finishReason: "PROHIBITED_CONTENT" }] }), /Gemini đã chặn/);
+});
+
+test("grounds slang in the relevant line even when a serious scene is nearby", () => {
+  const source = "护士正在医院抢救伤者。你又闯祸了，我真无语。";
+  const passages = trendPassages(source);
+  assert.deepEqual(passages, ["你又闯祸了，我真无语。"]);
+  assert.match(groundedSlang(passages, false).join("\n"), /cạn lời/);
+  assert.match(groundedSlang(passages, false).join("\n"), /báo thủ/);
+  assert.deepEqual(groundedSlang(trendPassages("林晚在院子里吃瓜。"), false), []);
+});
+
+test("respects the selected trend intensity, setting and faithful wording", () => {
+  const passages = trendPassages("你又反悔了？我真無語。");
+  assert.match(groundedSlang(passages, false).join("\n"), /quay xe/);
+  assert.doesNotMatch(groundedSlang(passages, true).join("\n"), /quay xe/);
+  assert.match(groundedSlang(passages, true).join("\n"), /cạn lời/);
+  assert.match(trendToneInstruction("genz", "off"), /Không chèn meme/);
+  assert.match(trendToneInstruction("daily", "bold"), /Không chèn meme/);
+  assert.match(contentToneInstruction("faithful"), /Viết đầy đủ nếu nguồn viết đầy đủ/);
+  assert.match(contentToneInstruction("advertiser_safe"), /Dùng cách nói giảm/);
+});
+
 test("a revision can repair a lost near-miss, quantity and borrowed-book detail", () => {
   const draft = "Anh ấy làm mất mấy cuốn sách.";
   assert.equal(readReviewedText({ accepted: false, revisedText: quantity.reference }, quantity.source, draft), quantity.reference);
   assert.equal(readReviewedText({ accepted: false, revisedText: draft }, quantity.source, draft), undefined);
+});
+
+test("prose editing keeps every source paragraph while allowing Vietnamese sentence breaks", () => {
+  const example = chineseVietnameseQuality.find(({ id }) => id === "story-rhythm")!;
+  const draft = example.reference.replace("\n\n", " ");
+  assert.equal(readReviewedText({ accepted: true }, example.source, draft), undefined);
+  assert.equal(readReviewedText({ accepted: false, revisedText: example.reference }, example.source, draft), example.reference);
 });
 
 test("recognizes copied Chinese without flagging a short original name", () => {

@@ -35,7 +35,6 @@ export interface UseGeminiTranslationParams {
   contentSafetyMode: ContentSafetyMode;
   enableTtsEmotionTags: boolean;
   enableStoryNarration: boolean;
-  bypassCensorship: boolean;
   onDetectedMemory?: (detected: DetectedTranslationMemory) => void;
   onAddApiLog?: (endpoint: string, status: number | string, message: string, type: "success" | "warn" | "error") => void;
 }
@@ -63,7 +62,6 @@ export function useGeminiTranslation({
   contentSafetyMode,
   enableTtsEmotionTags,
   enableStoryNarration,
-  bypassCensorship,
   onDetectedMemory,
   onAddApiLog
 }: UseGeminiTranslationParams) {
@@ -187,8 +185,7 @@ export function useGeminiTranslation({
           emotionalIntensity,
           contentSafetyMode,
           enableTtsEmotionTags,
-          enableStoryNarration,
-          bypassCensorship
+          enableStoryNarration
         })
       });
 
@@ -336,7 +333,6 @@ export function useGeminiTranslation({
     contentSafetyMode,
     enableTtsEmotionTags,
     enableStoryNarration,
-    bypassCensorship,
     onDetectedMemory,
     logApi,
     startRetryTimer

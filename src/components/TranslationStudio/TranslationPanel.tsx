@@ -1,12 +1,14 @@
-import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
   ArrowRight, BookOpen, Check, ChevronDown, ClipboardPaste, Copy, Languages,
   LoaderCircle, RotateCcw, Settings2, Square, Trash2, Upload, Users
 } from "lucide-react";
 import { STORY_NARRATION_PRESETS, TTS_EMOTION_TAGS, ZH_VI_NATURAL_TRANSLATION_GUIDE } from "../../data";
+import { allowsTrends } from "../../translationTone";
 import type { ContentSafetyMode, EmotionalIntensity, StyleType, TranslateResponse, TrendIntensity } from "../../types";
 import type { CharacterMemoryProps } from "../CharacterManager/CharacterMemory";
 import type { MemorySheet } from "../CharacterManager/StoryMemorySheet";
+import { StoryProfilesDialog, type StorySaveStatus } from "../CharacterManager/StoryProfilesDialog";
 
 const CharacterMemory = lazy(() => import("../CharacterManager/CharacterMemory").then(({ CharacterMemory }) => ({
   default: CharacterMemory
@@ -15,10 +17,12 @@ const CharacterMemory = lazy(() => import("../CharacterManager/CharacterMemory")
 const examples = ZH_VI_NATURAL_TRANSLATION_GUIDE.practiceList;
 const sample = examples[0].source + "\n他笑着问我：\"好久不见，你最近怎么样？\"";
 
-interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "onSheetChange"> {
+interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "onSheetChange" | "onManageProfiles"> {
   activeTab: "translate" | "memory";
   setActiveTab: (tab: "translate" | "memory") => void;
   ready: boolean;
+  storySaveStatus: StorySaveStatus;
+  onRetryStorySave: () => void;
   sourceText: string;
   setSourceText: (text: string) => void;
   translationStyle: StyleType;
@@ -55,23 +59,23 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
   setEnableTtsEmotionTags: (enabled: boolean) => void;
   enableStoryNarration: boolean;
   setEnableStoryNarration: (enabled: boolean) => void;
-  bypassCensorship: boolean;
-  setBypassCensorship: (enabled: boolean) => void;
   sourceTextareaRef: RefObject<HTMLTextAreaElement | null>;
 }
 
 export function TranslationPanel({
-  activeTab, setActiveTab, ready, sourceText, setSourceText, translationStyle, setTranslationStyle,
+  activeTab, setActiveTab, ready, storySaveStatus, onRetryStorySave, sourceText, setSourceText, translationStyle, setTranslationStyle,
   translatedText, setTranslatedText, translationExplanation, setTranslationExplanation, storyInsight, setStoryInsight,
   translateLoading, translateError, setTranslateError, isQuotaExhausted, retryCountdown,
   onTranslate, onStopTranslate, onImmediateRetry, includeInsights, setIncludeInsights,
   reviewTranslation, setReviewTranslation, reviewStatus, reviewChanges,
   humanMode, setHumanMode, trendIntensity, setTrendIntensity, emotionalIntensity, setEmotionalIntensity,
   contentSafetyMode, setContentSafetyMode, enableTtsEmotionTags, setEnableTtsEmotionTags, enableStoryNarration,
-  setEnableStoryNarration, bypassCensorship, setBypassCensorship, sourceTextareaRef, ...memory
+  setEnableStoryNarration, sourceTextareaRef, ...memory
 }: TranslationPanelProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [memorySheet, setMemorySheet] = useState<MemorySheet>("people");
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const openProfiles = useCallback(() => setProfilesOpen(true), []);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [clipboardStatus, setClipboardStatus] = useState("");
   const [copied, setCopied] = useState(false);
@@ -148,10 +152,22 @@ export function TranslationPanel({
         </button>
       </nav>
 
+      {profilesOpen ? (
+        <StoryProfilesDialog stories={memory.stories} setStories={memory.setStories} activeStoryId={memory.activeStoryId}
+          onSelect={memory.setActiveStoryId} saveStatus={storySaveStatus} onRetrySave={onRetryStorySave}
+          onDismiss={() => setProfilesOpen(false)} />
+      ) : storySaveStatus === "error" && (
+        <div className="profile-storage-error">
+          <span role="alert">Trình duyệt chưa lưu được hồ sơ.</span>
+          <button type="button" className="sheet-button" onClick={onRetryStorySave}>Thử lưu lại</button>
+        </div>
+      )}
+
       {activeTab === "memory" ? (
         <div className="memory-workspace">
           <Suspense fallback={<p className="p-5 text-sm" role="status">Đang tải bộ nhớ truyện…</p>}>
-            {ready && <CharacterMemory key={memory.activeStoryId} {...memory} sheet={memorySheet} onSheetChange={setMemorySheet} />}
+            {ready && <CharacterMemory key={memory.activeStoryId} {...memory} sheet={memorySheet} onSheetChange={setMemorySheet}
+              onManageProfiles={openProfiles} />}
           </Suspense>
         </div>
       ) : (
@@ -244,6 +260,18 @@ export function TranslationPanel({
                     <option value="genz">Tự nhiên + slang Việt</option>
                   </select>
                 </label>
+                {allowsTrends(translationStyle) && (
+                  <label>
+                    <span>Độ bắt trend</span>
+                    <select value={trendIntensity} disabled={translateLoading}
+                      onChange={(event) => setTrendIntensity(event.target.value as TrendIntensity)}>
+                      <option value="off">Tắt</option>
+                      <option value="light">Nhẹ</option>
+                      <option value="balanced">Vừa</option>
+                      <option value="bold">Đậm</option>
+                    </select>
+                  </label>
+                )}
                 <label>
                   <span>Hồ sơ truyện</span>
                   <select value={memory.activeStoryId} disabled={!ready || translateLoading}
@@ -283,17 +311,10 @@ export function TranslationPanel({
               {advancedOpen && (
                 <fieldset className="detail-content option-grid" disabled={translateLoading}>
                   <label><input type="checkbox" checked={includeInsights} onChange={(event) => setIncludeInsights(event.target.checked)} /> Thêm giải thích và bài học</label>
-                  <label><input type="checkbox" checked={reviewTranslation} onChange={(event) => setReviewTranslation(event.target.checked)} /> Soát nghĩa với bản gốc</label>
+                  <label><input type="checkbox" checked={reviewTranslation} onChange={(event) => setReviewTranslation(event.target.checked)} /> Soát nghĩa và biên tập câu</label>
                   <label><input type="checkbox" checked={enableTtsEmotionTags} onChange={(event) => setEnableTtsEmotionTags(event.target.checked)} /> Thẻ cảm xúc cho giọng đọc</label>
                   <label><input type="checkbox" checked={enableStoryNarration} onChange={(event) => setEnableStoryNarration(event.target.checked)} /> Thêm lời mở và kết truyện</label>
                   <label><input type="checkbox" checked={humanMode} onChange={(event) => setHumanMode(event.target.checked)} /> Tăng khẩu ngữ khi dịch Gen Z</label>
-                  <label><input type="checkbox" checked={bypassCensorship} onChange={(event) => setBypassCensorship(event.target.checked)} /> Dùng từ nói giảm trên mạng xã hội</label>
-                  <label>Độ bắt trend
-                    <select value={trendIntensity} onChange={(event) => setTrendIntensity(event.target.value as TrendIntensity)}>
-                      <option value="off">Tắt</option><option value="light">Nhẹ</option><option value="balanced">Vừa</option><option value="bold">Đậm</option>
-                    </select>
-                  </label>
-                  <p className="text-sm">Slang Việt chỉ dùng khi câu đã rõ nghĩa và hợp giọng nhân vật.</p>
                   <label>Mức độ cảm xúc
                     <select value={emotionalIntensity} onChange={(event) => setEmotionalIntensity(event.target.value as EmotionalIntensity)}>
                       <option value="neutral">Tiết chế</option><option value="moderate">Vừa phải</option><option value="intense">Mạnh</option><option value="dramatic">Kịch tính</option>
@@ -301,7 +322,7 @@ export function TranslationPanel({
                   </label>
                   <label>Cách diễn đạt
                     <select value={contentSafetyMode} onChange={(event) => setContentSafetyMode(event.target.value as ContentSafetyMode)}>
-                      <option value="faithful">Sát nguyên tác</option><option value="advertiser_safe">Phù hợp quảng cáo</option>
+                      <option value="faithful">Sát nguyên tác</option><option value="advertiser_safe">Nói giảm cho quảng cáo</option>
                     </select>
                   </label>
                 </fieldset>

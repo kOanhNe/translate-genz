@@ -13,9 +13,11 @@ import { createTranslationMemory } from "./src/translationMemory.ts";
 import { RECENT_VIETNAMESE_TRENDS } from "./src/recentVietnameseTrends.ts";
 import {
   chineseGrammarHints, getReviewChanges, isCopiedChinese, readReviewedSubtitles, readReviewedText, readTranslationJson,
-  REVIEW_INSTRUCTIONS, TranslationOutputError, type ReviewDecision, type ModelTranslationOutput
+  REVIEW_INSTRUCTIONS, STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ReviewDecision, type ModelTranslationOutput
 } from "./src/translationReview.ts";
+import { allowsTrends, contentToneInstruction, groundedSlang, trendPassages, trendToneInstruction } from "./src/translationTone.ts";
 import {
+  type ContentSafetyMode,
   TrendItem,
   TrendIntensity,
   EmotionalIntensity,
@@ -749,24 +751,8 @@ NIEN_DAI_TRENDS.forEach(item => {
 RECENT_VIETNAMESE_TRENDS.forEach((item) => mergedTrendItems.set(item.id, item));
 trendDictionary = Array.from(mergedTrendItems.values());
 
-export interface TranslationContextFrame {
-  emotions: string[];
-  speechActs: string[];
-  situations: string[];
-  intensity: 1 | 2 | 3 | 4 | 5;
-  humorous: boolean;
-  serious: boolean;
-  trendAllowed: boolean;
-}
-
-function analyzeTranslationContext(sampleText: string, style: StyleType, trendIntensity?: TrendIntensity): TranslationContextFrame {
+function analyzeTranslationContext(sampleText: string) {
   const textLower = (sampleText || "").toLowerCase();
-
-  const isSerious = /(bi thương|hy sinh|qua đời|tử vong|thiệt mạng|mất mát|tai nạn|cấp cứu|bệnh viện|bị thương|thương tích|bệnh nặng|pháp luật|tù tội|nguy hiểm đến tính mạng|truy nã|tang lễ|người chết|thi thể|xác chết|giết người|bị giết|mourn|death|died|killed|funeral|fatal|murder|hospital|emergency|police|arrest|court|法庭|死亡|牺牲|去世|抢救|警察|监狱|重伤)/i.test(textLower);
-
-  const styleAllowsTrends = style === "genz" || style === "genz_us" || style === "cheeky_serious";
-  const effectiveIntensity = trendIntensity || (styleAllowsTrends ? "bold" : "off");
-  const trendAllowed = styleAllowsTrends && !isSerious && effectiveIntensity !== "off";
 
   const emotions: string[] = [];
   const speechActs: string[] = [];
@@ -806,7 +792,7 @@ function analyzeTranslationContext(sampleText: string, style: StyleType, trendIn
     situations.push("sudden_topic_change", "advertising_pivot");
   }
 
-  if (/(八卦|吃瓜|听说|悄悄话|爆料|gossip|tea|spill the tea|drama|hóng hớt|nhiều chuyện|hóng drama|bóc phốt|hóng)/i.test(textLower)) {
+  if (/(八卦|吃瓜群[众眾]|围观吃瓜|圍觀吃瓜|听说|悄悄话|爆料|gossip|spill the tea|drama|hóng hớt|nhiều chuyện|hóng drama|bóc phốt|hóng)/i.test(textLower)) {
     situations.push("gossip");
     emotions.push("disbelief");
   }
@@ -888,17 +874,7 @@ function analyzeTranslationContext(sampleText: string, style: StyleType, trendIn
     emotions.push("gossip");
   }
 
-  const intVal = (effectiveIntensity === "bold" ? 4 : effectiveIntensity === "balanced" ? 3 : effectiveIntensity === "light" ? 2 : 1) as 1|2|3|4|5;
-
-  return {
-    emotions,
-    speechActs,
-    situations,
-    intensity: intVal,
-    humorous: !isSerious,
-    serious: isSerious,
-    trendAllowed
-  };
+  return { emotions, speechActs, situations };
 }
 
 const fallbackByEmotion: Record<string, string[]> = {
@@ -927,30 +903,13 @@ const fallbackByEmotion: Record<string, string[]> = {
   backstabbing_gossip: ["nau-xoi"]
 };
 
-function selectRelevantTrends(options: {
-  sampleText: string;
-  style: StyleType;
-  novelGenre?: string;
-  trendIntensity?: TrendIntensity;
-}): TrendItem[] {
-  const styleAllowsTrends = options.style === "genz" || options.style === "genz_us" || options.style === "cheeky_serious";
-  const intensity = options.trendIntensity || (styleAllowsTrends ? "light" : "off");
-  if (!styleAllowsTrends || intensity === "off") return [];
-  const periodSetting = ["ancient", "beast", "nien_dai"].includes(options.novelGenre || "");
-
-  const frame = analyzeTranslationContext(options.sampleText, options.style, options.trendIntensity);
-
-  if (!frame.trendAllowed) {
-    console.log("[Trend Selector]", { style: options.style, trendIntensity: intensity, detectedFrame: frame, selectedTrendIds: [] });
-    return [];
-  }
-
-  const textLower = (options.sampleText || "").toLowerCase();
-  const targetCount = intensity === "light" ? 1 : intensity === "bold" ? 3 : 2;
+function selectRelevantTrends(sampleText: string, style: StyleType, periodSetting: boolean, limit: number): TrendItem[] {
+  const textLower = sampleText.toLowerCase();
+  const frame = analyzeTranslationContext(textLower);
 
   const candidates = trendDictionary.filter(t => {
     if (t.status === "expired" || t.status === "deprecated") return false;
-    return (!periodSetting || t.periodSafe) && t.category !== "nien_dai" && (options.style === "genz_us" || /[À-ỹĐđ]/u.test(t.term));
+    return (!periodSetting || t.periodSafe) && t.category !== "nien_dai" && (style === "genz_us" || /[À-ỹĐđ]/u.test(t.term));
   });
 
   const isVietnameseInput = /[àáảãạâầấẩẫậăằắẳẵặnèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(textLower);
@@ -989,22 +948,30 @@ function selectRelevantTrends(options: {
   scored.sort((a, b) => b.score - a.score);
 
   const specific = scored.filter((candidate) => candidate.hasContext);
-  const selected = (specific.length ? specific : scored.slice(0, 1)).slice(0, targetCount).map((candidate) => candidate.item);
+  const selected = specific.slice(0, limit).map((candidate) => candidate.item);
 
-  console.log("[Trend Selector]", { style: options.style, trendIntensity: intensity, detectedFrame: frame, selectedTrendIds: selected.map(t => t.id) });
+  console.log("[Trend Selector]", { style, detectedFrame: frame, selectedTrendIds: selected.map(t => t.id) });
   return selected;
 }
 
 function trendHints(sampleText: string, style: StyleType, novelGenre: string | undefined, trendIntensity: TrendIntensity, targetLang: string): string {
-  if (targetLang !== "vi") return "";
-  const trends = selectRelevantTrends({ sampleText, style, novelGenre, trendIntensity });
-  if (!trends.length) return "";
-  const suggestions = trends.map((trend) => `- ${trend.term} — ${trend.vietnameseMeaning}${
+  if (targetLang !== "vi" || !allowsTrends(style) || trendIntensity === "off") return "";
+  const passages = trendPassages(sampleText);
+  if (!passages.length) return "";
+  const periodSetting = ["ancient", "beast", "nien_dai"].includes(novelGenre || "");
+  const limit = trendIntensity === "light" ? 1 : trendIntensity === "bold" ? 3 : 2;
+  const direct = groundedSlang(passages, periodSetting);
+  const trends = limit > 1 || !direct.length
+    ? selectRelevantTrends(passages.join("\n"), style, periodSetting, limit)
+    : [];
+  const catalog = trends.map((trend) => `${trend.term} — ${trend.vietnameseMeaning}${
     trend.zhCue ? ` Ví dụ chuyển giọng: “${trend.exampleProfessional}” → “${trend.exampleGenz}”` : ""
   }`);
-  return `\n[GỢI Ý TÙY CHỌN CHO PHẦN NÀY]
-Chỉ cân nhắc sau khi đã dịch đủ ý và rõ. Giữ số liệu, đối tượng, đại từ, lý do và kết quả của câu gốc. Dùng nhịp thoại và chất tự giễu của ví dụ khi phù hợp. Với truyện xưa, chỉ giữ phần liên tưởng hợp thời đại và giữ xưng hô của hồ sơ. Không chép tình tiết từ ví dụ hoặc bịa chi tiết để khớp trend.
-${suggestions.join("\n")}\n`;
+  const suggestions = [...direct.slice(0, catalog.length ? limit - 1 : limit), ...catalog].slice(0, limit);
+  if (!suggestions.length) return "";
+  return `\n[SLANG VÀ CÂU TREND CÓ TÍN HIỆU TRONG ĐOẠN]
+Dịch đúng và đủ trước. Ưu tiên dùng gợi ý ở đúng câu khi khớp ý, giọng nhân vật và thời đại. Khi soát, giữ cách nói có duyên đã dùng hoặc phục hồi sắc thái ở câu nháp còn nhạt. Giữ vai vế, số liệu, đối tượng và diễn biến. Câu đau thương hoặc trang trọng giữ nguyên giọng. Không chép tình tiết từ ví dụ hay thêm lời đùa ngoài nguyên tác.
+${suggestions.map((suggestion) => "- " + suggestion).join("\n")}\n`;
 }
 
 function buildTranslationStyleInstruction(params: {
@@ -1017,10 +984,9 @@ function buildTranslationStyleInstruction(params: {
   humanMode?: boolean;
   trendIntensity?: TrendIntensity;
   emotionalIntensity?: EmotionalIntensity;
-  contentSafetyMode?: "faithful" | "advertiser_safe";
+  contentSafetyMode?: ContentSafetyMode;
   enableTtsEmotionTags?: boolean;
   enableStoryNarration?: boolean;
-  bypassCensorship?: boolean;
 }): string {
   const {
     sourceLang,
@@ -1033,8 +999,7 @@ function buildTranslationStyleInstruction(params: {
     emotionalIntensity,
     contentSafetyMode = "faithful",
     enableTtsEmotionTags = true,
-    enableStoryNarration = false,
-    bypassCensorship = false
+    enableStoryNarration = false
   } = params;
 
   let styleInstruction = "";
@@ -1051,17 +1016,6 @@ function buildTranslationStyleInstruction(params: {
   }
 
   let instructions = `${styleInstruction}\n\nBạn có nhiệm vụ dịch văn bản từ ngôn ngữ ${sourceLang} sang ${targetLang}.`;
-
-  if (targetLang === "vi" && (style === "genz" || style === "cheeky_serious")) {
-    const intensityGuide = trendIntensity === "off"
-      ? "Giữ sắc thái bằng cách diễn đạt thông thường. Không dùng meme hay câu nói theo trend."
-      : trendIntensity === "light"
-        ? "Chỉ dùng một điểm nhấn nếu có câu thật sự phù hợp."
-        : trendIntensity === "bold"
-          ? "Có thể dùng thêm điểm nhấn ở các câu độc lập phù hợp, tránh lặp hoặc kéo dài câu."
-          : "Dùng điểm nhấn thưa ở lời thoại phù hợp.";
-    instructions += `\n[ĐỘ BẮT TREND] ${intensityGuide} Không có chỉ tiêu phải chèn trend.`;
-  }
 
   if (targetLang === "vi" && emotionalIntensity) {
     const emotionGuide = emotionalIntensity === "neutral"
@@ -1080,32 +1034,13 @@ function buildTranslationStyleInstruction(params: {
 [THỨ TỰ ƯU TIÊN — ÁP DỤNG CHO MỌI VĂN PHONG]
 1. Hiểu nguyên tác trước: ai làm gì, với ai, vì sao, quan hệ và điểm nhìn của từng câu. Giữ sự kiện, ý phủ định, câu hỏi, cường độ cảm xúc và hàm ý. Dịch thành ngữ theo ngữ cảnh.
 2. Soạn bản tiếng Việt trọn nghĩa, mạch lạc, dễ hiểu khi đọc lần đầu. Giữ tên, vai vế và cách gọi đã lưu. Khi chủ thể vẫn rõ ở câu liền trước, dùng ngôi ba hoặc lược chủ ngữ tự nhiên. Nhắc lại tên khi đổi chủ thể, khi đại từ dễ gây nhầm hoặc khi nguyên tác gọi tên có chủ ý.
-3. Sau khi câu đã đúng và rõ, nếu văn phong và độ bắt trend cho phép, chỉ thay một cách diễn đạt bằng slang hoặc câu nói quen thuộc của người Việt khi vẫn giữ đủ nghĩa, thái độ và giọng nhân vật. Không thêm lời đùa, ý kiến, ví dụ hay tình tiết. Câu trung tính, bi thương, nhạy cảm hoặc trang trọng giữ nguyên sắc thái. Bối cảnh cổ đại, thú thế và niên đại dùng cách nói hợp thời, tránh meme hiện đại.
+3. Sau khi câu đã đúng và rõ, dùng slang hoặc câu nói quen thuộc của người Việt ở câu có chất hài, ngán ngẩm hoặc trêu chọc nếu văn phong và độ bắt trend cho phép. Giữ thái độ và giọng nhân vật. Câu trung tính, bi thương hoặc trang trọng giữ nguyên sắc thái. Bối cảnh cổ đại, thú thế và niên đại dùng cách nói hợp thời, tránh meme hiện đại.
 4. Đối chiếu câu cuối với nguyên tác. Nếu slang làm lệch ý, đổi thái độ hoặc khiến người không biết trend khó hiểu câu, dùng lại cách nói rõ ràng ở bước 2. Chỉ trả bản dịch cuối.
 
 Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người.” Câu này chưa có ý châm chọc.
 “看完他这番离谱的操作，我真无语了。” → “Xem pha xử lý vô lý đó của anh ta, tôi thật sự cạn lời.” Cụm “cạn lời” giữ đúng sự bất lực của người nói.`;
 
-    if (contentSafetyMode === "advertiser_safe") {
-      instructions += `
-
-[YÊU CẦU KIỂM DUYỆT - AN TOÀN CHO QUẢNG CÁO & KIẾM TIỀN (ADVERTISER-FRIENDLY & MONETIZATION-SAFE)]:
-- TUYỆT ĐỐI NGHIÊM CẤM dịch trực diện các từ ngữ thô tục, chửi thề tục tĩu ở mức độ mạnh/trung bình sang từ ngữ thô tục viết đầy đủ. Bạn bắt buộc phải áp dụng quy tắc sau để bảo vệ tính thân thiện thương hiệu quảng cáo:
-  1. Ưu tiên dịch thoát ý sang lối diễn đạt ôn hòa, văn minh, lịch sự, nhã nhặn hoàn toàn không mang tính lăng mạ dung tục (ví dụ: chuyển các từ chửi bới thành "phiền thật sự", "chết tiệt", "đáng ghét", "kẻ tồi tệ").
-  2. Hoặc nếu bắt buộc phải giữ ngữ điệu gay gắt hoặc phong cách Gen Z tự nhiên, TUYỆT ĐỐI không được viết rõ ràng mà PHẢI CHE bằng ký tự hoa thị '*' theo quy chuẩn ngôn từ được che khuất (ví dụ viết thành: "đ*t", "l*n", "đ*o", "m* kiếp", "c*n đĩ", "th*ng chó", "kh*n nạn").
-  3. Tuyệt đối loại bỏ hoặc giảm nhẹ tối đa ngôn từ gây hận thù, lăng mạ thù hận xúc phạm nặng nề nhắm vào nhóm người hoặc trẻ vị thành niên.
-- CHỐNG NỘI DUNG NGƯỜI LỚN & KHIÊU DÂM: Nghiêm cấm sử dụng các danh từ, động từ mang tính kích dục, khiêu dâm tả thực trần trụi về tình dục hoặc bộ phận sinh dục nhạy cảm.
-- CHỐNG MIÊU TẢ CHI TIẾT BẠO LỰC / TỰ HẠI GHÊ RỢN: Tuyệt đối không dịch thô bạo tả thực những hành vi giết người ghê rợn, rùng rợn dã man, máu me, tự sát. Phải dùng các từ ngữ giảm nhẹ, trung tính.`;
-    } else {
-      instructions += `
-
-[CHẾ ĐỘ NGUYÊN TÁC & CHÂN THỰC (FAITHFUL & EXPRESSIVE MODE)]:
-- Giữ nguyên cảm xúc, sắc thái, thái độ và độ nảy của câu thoại gốc.
-- Không tự động làm hiền hay né tránh từ ngữ chỉ vì muốn an toàn quảng cáo.
-- Nếu câu gốc gay gắt, thô giáp, mỉa mai, cay độc hoặc cợt nhã, bản dịch BẮT BUỘC phải thể hiện đúng tinh thần và thái độ đó theo cách thuần Việt tự nhiên, sinh động nhất.
-- KHÔNG tự động che từ hay nắn chỉnh câu thoại thành quá chỉn chu, tròn trịa.
-- Chỉ kiềm chế nếu vi phạm chính sách an toàn cốt lõi hệ thống (CSAM, tự hại, bạo lực cực đoan).`;
-    }
+    instructions += trendToneInstruction(style, trendIntensity ?? "balanced") + contentToneInstruction(contentSafetyMode);
 
     instructions +=
       "\nGiữ nguyên chức năng của câu: phân biệt lời kêu cứu thật với tiếng cảm thán và nhận diện câu hỏi tu từ. Ví dụ, 救命 có thể là ‘Cứu với!’ khi gặp nguy hiểm hoặc ‘Trời ơi!’ khi chỉ cảm thán.\n" +
@@ -1127,7 +1062,7 @@ Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người
         : "6. QUY ĐỊNH VĂN PHONG KỂ CHUYỆN & LỜI DẪN [CHẾ ĐỘ NGUYÊN BẢN - KHÔNG TỰ Ý CHÈN LỜI DẪN NGOÀI]:\n" +
           "   - TUYỆT ĐỐI KHÔNG tự ý chèn thêm lời dẫn mở đầu (như 'Chuyện kể rằng...', 'Câu chuyện bắt đầu khi...', 'Bộ phim đưa chúng ta đến...') nếu văn bản gốc không có.\n" +
           "   - TUYỆT ĐỐI KHÔNG tự ý chèn thêm lời kết tương tác, câu hỏi bình luận hay kêu gọi theo dõi (như 'Liệu...?', 'Các bạn nghĩ sao? Hãy comment bên dưới nhé!') nếu văn bản gốc không có.\n" +
-          "   - Hãy dịch trung thành, chuẩn xác, mượt mà theo đúng nội dung và cấu trúc nguyên bản của văn bản gốc.\n\n") +
+          "   - Giữ đầy đủ nội dung, thứ tự diễn biến và các đoạn văn của nguyên tác.\n\n") +
       (enableTtsEmotionTags
         ? "7. QUY ĐỊNH TỰ ĐỘNG THÊM CÁC TAG CẢM XÚC / AUDIO PROMPT CHO GIỌNG ĐỌC AI TTS:\n" +
           "   - BẮT BUỘC tự động phân tích ngữ cảnh, tâm lý, nét mặt, hành động và sắc thái cảm xúc của nhân vật / người dẫn chuyện trong từng câu thoại và lời dẫn để chèn chuẩn xác các Emotion/Audio Tags sau:\n" +
@@ -1148,16 +1083,7 @@ Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người
         : "7. QUY ĐỊNH VỀ TAG CẢM XÚC AI TTS: [ĐÃ TẮT BỞI NGƯỜI DÙNG]\n" +
           "   - TUYỆT ĐỐI KHÔNG tự chèn thêm các tag cảm xúc trong ngoặc vuông như [laughter], [sigh], [surprise-ah], [question-ah], [dissatisfaction-hnn], v.v. vào bản dịch.\n" +
           "   - Hãy dịch văn bản nguyên bản, thuần túy và mượt mà.\n") +
-      (bypassCensorship
-        ? "\nKhi cần nói giảm, dùng cách diễn đạt trung tính phù hợp với cả cụm trong ngữ cảnh. Giữ đúng sự kiện và mức độ nghiêm trọng. Giữ nghĩa đen ở từ ngữ y tế, tên riêng, động vật và thành ngữ. Tránh cách nói mã hóa hoặc đánh tráo sự việc.\n"
-        : "") +
-      "9. QUY TẮC CÂU HỎI TU TỪ & NGHI VẤN XÁC NHẬN (TUYỆT ĐỐI KHÔNG DỊCH THÀNH PHỦ ĐỊNH TRẦN THUẬT '...ĐÂU'):\n" +
-      "   - Khi câu gốc là câu hỏi tu từ, câu hỏi vặn lại, chất vấn, nghi vấn khẳng định hoặc tìm kiếm sự xác nhận (ví dụ tiếng Trung: '不是……吗?', '难道……吗?', '莫非……?', '你不是想……吗?' hoặc tiếng Anh: 'Isn't it...?', 'Aren't you wanting to...?', 'Didn't you say...?'):\n" +
-      "     + BẮT BUỘC DỊCH THÀNH CÂU HỎI TU TỪ / XÁC NHẬN TỰ NHIÊN: 'Không phải... sao?', 'Không phải... à?', 'Không phải... hả?', 'Chẳng phải... hay sao?', 'Không phải là... ư?', 'Chẳng lẽ... hay sao?'.\n" +
-      "     + VÍ DỤ CỤ THỂ BẮT BUỘC:\n" +
-      "       * Gốc: '不是想见我哥吗？' -> BẮT BUỘC DỊCH: 'Không phải muốn gặp anh tôi sao?' hoặc 'Không phải muốn gặp anh tôi à?' (hoặc 'Chẳng phải muốn gặp anh tôi hay sao?').\n" +
-      "     + LỖI CẤM KỴ TUYỆT ĐỐI: TUYỆT ĐỐI CẤM NGẶT dịch thành 'Không phải muốn gặp anh tôi đâu.' (Đây là lỗi dịch cực kỳ ngớ ngẩn và kì cục: biến một câu hỏi tu từ/xác nhận thành một câu trần thuật phủ định cụt lủn trái ngược hoàn toàn ý đồ và ngữ khí của nhân vật!).\n" +
-      "     + TUYỆT ĐỐI KHÔNG được thêm từ 'đâu' hoặc 'không đâu' vào các câu hỏi nghi vấn tu từ xác nhận này!\n\n";
+      "Với câu hỏi tu từ như 不是…吗 hoặc 难道…吗, giữ chức năng hỏi xác nhận hoặc chất vấn. Chọn cách hỏi tiếng Việt hợp khẩu khí của nhân vật.\n";
   }
 
   if (humanMode && targetLang === "vi" && (style === "genz" || style === "cheeky_serious")) {
@@ -1168,7 +1094,7 @@ Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người
       "3. Không bắt buộc dùng các từ như ‘keo lỳ’, ‘hết nước chấm’, ‘báo thủ’, ‘trà xanh’, ‘bạch liên hoa’ hay bất kỳ meme cụ thể nào. Chỉ dùng khi thật sự đúng nghĩa; thay đổi cách diễn đạt để tránh lặp.\n" +
       "4. Không tăng mức xúc phạm. Nếu nguyên tác chỉ trêu nhẹ thì bản dịch cũng trêu nhẹ; chỉ dùng lời nặng khi nguyên tác thực sự gay gắt. Không tự gán nhãn miệt thị như ‘ả ta’, ‘mụ ta’, ‘con mụ’ cho nhân vật.\n" +
       "5. Chốt xưng hô theo bối cảnh, tuổi tác và quan hệ; ưu tiên ma trận xưng hô hoặc thiết lập nhân vật đã cung cấp. Không tự chuyển sang ‘tao - mày’ chỉ để câu nghe hài.\n" +
-      "6. Giữ nguyên bố cục, số dòng, dấu câu và dấu ngoặc có ý nghĩa của văn bản nguồn; không tự xóa dấu ngoặc kép, không thêm lời dẫn, lời bình hay kết luận ngoài phần cần dịch.\n" +
+      "6. Giữ bố cục đoạn và dấu thoại có ý nghĩa. Trong văn xuôi được ngắt câu theo nhịp tiếng Việt. Với phụ đề giữ đúng từng dòng. Giữ phần dịch trong phạm vi văn bản nguồn.\n" +
       "7. Đọc lại như lời thoại của người thật: câu nào gượng, lố, khó hiểu hoặc sai sắc thái thì viết lại đơn giản hơn.\n";
   }
 
@@ -1195,7 +1121,7 @@ Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người
 const SHARED_DETECTION_SCHEMA_PROPERTIES = {
   detectedCharacters: {
     type: Type.ARRAY,
-    description: "Danh sách tất cả các nhân vật được phát hiện kèm vai trò trong phân đoạn vừa dịch.",
+    description: "Tên riêng của người hoặc sinh vật được mô tả là nhân vật có hành động, vai trò hoặc lời thoại. Vật phẩm, phần thưởng, địa danh và cấp bậc thuộc detectedTerms.",
     items: {
       type: Type.OBJECT,
       properties: {
@@ -1284,7 +1210,6 @@ app.post("/api/translate", async (req, res) => {
       contentSafetyMode = "faithful",
       enableTtsEmotionTags = true,
       enableStoryNarration = false,
-      bypassCensorship = false,
       includeInsights = true,
       updateStoryMemory = true,
       reviewTranslation = true
@@ -1292,7 +1217,7 @@ app.post("/api/translate", async (req, res) => {
 
     const isChineseToVietnamese = sourceLang === "zh" && targetLang === "vi";
     const shouldReview = isChineseToVietnamese && reviewTranslation !== false;
-    const dynamicTemp = (style === "cheeky_serious" || style === "genz" || style === "genz_us") ? 0.45 : 0.3;
+    const dynamicTemp = allowsTrends(style) ? 0.45 : 0.3;
 
     if (!text || typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ error: "Văn bản không được để trống" });
@@ -1311,12 +1236,13 @@ app.post("/api/translate", async (req, res) => {
     if (hasTimeOrSubtitle === undefined) {
       hasTimeOrSubtitle = isSubtitle || /\d\d:\d\d/.test(text);
     }
+    const editStoryProse = isChineseToVietnamese && !isSubtitle && style !== "office" && style !== "professional";
 
     const cacheKey = crypto.createHash("sha256").update(JSON.stringify({
       text, sourceLang, targetLang, style, novelGenre, novelPronoun, characterNames,
       honorificTerms, characterRelationships, glossary, recentCharacters, fullContext, storySummary,
       storyName, isSubtitle, isLongText, hasTimeOrSubtitle, humanMode, trendIntensity,
-      emotionalIntensity, contentSafetyMode, enableTtsEmotionTags, enableStoryNarration, bypassCensorship,
+      emotionalIntensity, contentSafetyMode, enableTtsEmotionTags, enableStoryNarration,
       includeInsights, updateStoryMemory, shouldReview
     })).digest("hex");
 
@@ -1333,8 +1259,9 @@ app.post("/api/translate", async (req, res) => {
     let systemInstruction = buildTranslationStyleInstruction({
       sourceLang, targetLang, style, novelGenre, novelPronoun,
       fullContext, humanMode, trendIntensity, emotionalIntensity, contentSafetyMode,
-      enableTtsEmotionTags, enableStoryNarration, bypassCensorship
+      enableTtsEmotionTags, enableStoryNarration
     });
+    if (editStoryProse) systemInstruction += "\n\n" + STORY_PROSE_INSTRUCTIONS;
 
     if (targetLang === "vi") {
       let antiEnglishConstraint =
@@ -1412,14 +1339,22 @@ app.post("/api/translate", async (req, res) => {
 
     systemInstruction += `
 [TRÍCH XUẤT TỪ PHẦN ĐANG DỊCH ĐỂ DÙNG Ở LẦN SAU]
-- detectedCharacters: Chỉ ghi tên riêng có căn cứ. original là tên gốc, mapped là cách viết đã dùng, role là mô tả ngắn bằng tiếng Việt. Với người đã lưu, trả original đã biết kể cả khi nguồn dùng biệt danh. aliases chỉ gồm tên riêng hoặc biệt danh thực sự xuất hiện và được xác định là cùng người; bỏ cách gọi chung. thirdPerson chỉ lưu một cách gọi ngôi ba đã dùng trong lời kể khi có thể xác định rõ người được nhắc đến. Không suy ra từ lời nhân vật nói trực tiếp, từ thái độ nhất thời hoặc khi câu thiếu căn cứ.
+- detectedCharacters: Chỉ ghi tên riêng của nhân vật có căn cứ trong phần đang dịch. Tên riêng của đan dược, vũ khí, pháp bảo, vật phẩm và phần thưởng phải nằm ở detectedTerms với kind=item. Ví dụ 林晚 là nhân vật, còn 大补丹 là vật phẩm. original là tên gốc, mapped là cách viết đã dùng, role là mô tả vai trò bằng tiếng Việt. Với người đã lưu, trả original đã biết kể cả khi nguồn dùng biệt danh. aliases là biệt danh được xác định là cùng nhân vật. thirdPerson chỉ lưu khi lời kể chỉ rõ đại từ đang nói đến nhân vật nào.
 - detectedHonorifics: Ghi cụm thân tộc (kinship), kính ngữ (honorific) hoặc danh xưng ngôi ba (third_person) kèm cách dịch trong đoạn. Không ghi 他, 她, 他们 hay đại từ trần trụi vào bảng danh xưng.
 - detectedTerms: Ghi tên trường (school), địa danh (place), địa điểm/sự kiện có tên riêng (scene), tổ chức (organization), khái niệm của hệ thống hoặc cấp bậc (system), vật phẩm/phần thưởng (item) hoặc thuật ngữ riêng (other). original phải có trong đoạn gốc, mapped là cách dịch thực sự đã dùng. Ưu tiên mục mới hoặc chưa chốt. Bỏ từ phổ thông, tên người, slang và cả câu văn.
 - detectedRelationships: Chỉ ghi khi xác định được hai nhân vật có tên và chiều lời thoại. Dùng tên gốc cho personA và personB, ghi cách mỗi bên tự xưng và gọi đối phương theo mẫu “tôi - cậu”. Nếu chưa quan sát chiều ngược lại thì bỏ bToA. Không đoán từ một lời gọi đơn lẻ hoặc một đoạn tóm tắt cốt truyện.`;
 
+    let trendGuide: { source: string; text: string } | undefined;
+    function trendGuideFor(source: string): string {
+      if (trendGuide?.source !== source) {
+        trendGuide = { source, text: trendHints(source, style, novelGenre, trendIntensity, targetLang) };
+      }
+      return trendGuide.text;
+    }
+
     const instructionFor = (segment: string, neighboringText = "") => systemInstruction +
       (isChineseToVietnamese ? chineseGrammarHints(segment) : "") +
-      trendHints(segment, style, novelGenre, trendIntensity, targetLang) +
+      trendGuideFor(segment) +
       memory.prompt(segment, `${neighboringText}\n${typeof storySummary === "string" ? storySummary.slice(-500) : ""}`);
 
     let incompleteReview = false;
@@ -1463,7 +1398,8 @@ app.post("/api/translate", async (req, res) => {
             abortSignal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
             httpOptions: { retryOptions: { attempts: 1 } },
             systemInstruction: REVIEW_INSTRUCTIONS + format +
-              (contentSafetyMode === "advertiser_safe" || bypassCensorship ? "\nGiữ lối nói giảm ở chỗ đã chọn nếu nội dung vẫn rõ và đúng mức độ." : "") +
+              (editStoryProse && !subtitle ? "\n\n" + STORY_PROSE_INSTRUCTIONS : "") +
+              trendToneInstruction(style, trendIntensity) + contentToneInstruction(contentSafetyMode) + trendGuideFor(source) +
               (enableStoryNarration && !subtitle ? "\nGiữ lời mở hoặc kết đã được yêu cầu ở đầu hoặc cuối đoạn." : "") +
               memory.prompt(source, surrounding),
             temperature: 0.2,
@@ -1490,12 +1426,12 @@ app.post("/api/translate", async (req, res) => {
       delete result.storyInsight;
     }
 
-    async function reviewTextResult(result: ModelTranslationOutput, source: string, before = "", after = "") {
+    async function reviewTextResult(result: ModelTranslationOutput, source: string, before = "", after = "", priorTranslation = "") {
       const draft = typeof result.translatedText === "string" ? result.translatedText.trim() : "";
       if (!draft) throw new TranslationOutputError("Gemini trả bản dịch trống. Hãy thử lại.");
       result.translatedText = draft;
       if (shouldReview) {
-        const audit = await runReview({ source, draft, before, after }, source, `${before}\n${after}`);
+        const audit = await runReview({ source, draft, before, after, priorTranslation }, source, `${before}\n${after}`);
         const revised = audit && readReviewedText(audit, source, draft);
         if (!revised) {
           incompleteReview = true;
@@ -1724,7 +1660,8 @@ app.post("/api/translate", async (req, res) => {
             }
           });
 
-          const chunkResult = await reviewTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal, previousContext, followingContext);
+          const chunkResult = await reviewTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal,
+            previousContext, followingContext, prevTranslatedTail);
           memory.learn(chunkResult, chunkTextVal, chunkResult.translatedText);
           results.push({ chunkResult });
         }

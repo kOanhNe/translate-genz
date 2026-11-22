@@ -19,10 +19,11 @@ import {
   resolveCharacter,
   resolveRelationshipCharacters
 } from "./types";
-import { replaceStoryCharacters, type DetectedTranslationMemory } from "./translationMemory";
+import { replaceStoryCharacters, separateStoryItems, type DetectedTranslationMemory } from "./translationMemory";
 import { STYLE_DEFINITIONS } from "./data";
 import { Header } from "./components/Header";
 import { TranslationPanel } from "./components/TranslationStudio/TranslationPanel";
+import type { StorySaveStatus } from "./components/CharacterManager/StoryProfilesDialog";
 import { ApiMonitor } from "./components/ApiMonitor";
 import { useGeminiTranslation } from "./hooks/useGeminiTranslation";
 import { useTranslationShortcuts } from "./hooks/useTranslationShortcuts";
@@ -171,27 +172,14 @@ export default function App() {
     }
   }, [enableStoryNarration]);
 
-  const [bypassCensorship, setBypassCensorship] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem("bypassCensorship");
-      return saved !== null ? JSON.parse(saved) : false;
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("bypassCensorship", JSON.stringify(bypassCensorship));
-    } catch (e) {
-      console.warn("Could not persist bypassCensorship to localStorage", e);
-    }
-  }, [bypassCensorship]);
-
   // --- Stories & Character Memory (IndexedDB via localforage) ---
   const [stories, setStories] = useState<Story[]>(DEFAULT_STORIES);
   const [activeStoryId, setActiveStoryId] = useState<string>("story-1");
   const [isStorageLoaded, setIsStorageLoaded] = useState(false);
+  const [storySaveStatus, setStorySaveStatus] = useState<StorySaveStatus>("saved");
+  const [storySaveAttempt, setStorySaveAttempt] = useState(0);
+  const storySaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const lastSaved = useRef<{ stories?: Story[]; activeStoryId?: string }>({});
 
   const [autoSaveDetectedCharacters, setAutoSaveDetectedCharacters] = useState(() => {
     try {
@@ -232,17 +220,30 @@ export default function App() {
     };
   }, []);
 
-  // Save stories to IndexedDB whenever updated (after initial load)
+  // Write the latest story data before persisting its selected ID.
   useEffect(() => {
     if (!isStorageLoaded) return;
-    saveStoriesToStorage(stories);
-  }, [stories, isStorageLoaded]);
-
-  // Save activeStoryId to IndexedDB whenever updated
-  useEffect(() => {
-    if (!isStorageLoaded) return;
-    saveActiveStoryIdToStorage(activeStoryId);
-  }, [activeStoryId, isStorageLoaded]);
+    let current = true;
+    setStorySaveStatus("saving");
+    storySaveQueue.current = storySaveQueue.current.then(async () => {
+      if (!current) return;
+      try {
+        if (lastSaved.current.stories !== stories) {
+          await saveStoriesToStorage(stories);
+          lastSaved.current.stories = stories;
+        }
+        if (lastSaved.current.activeStoryId !== activeStoryId) {
+          await saveActiveStoryIdToStorage(activeStoryId);
+          lastSaved.current.activeStoryId = activeStoryId;
+        }
+        if (current) setStorySaveStatus("saved");
+      } catch (error) {
+        console.error("Lỗi khi lưu hồ sơ truyện:", error);
+        if (current) setStorySaveStatus("error");
+      }
+    });
+    return () => { current = false; };
+  }, [stories, activeStoryId, isStorageLoaded, storySaveAttempt]);
 
   const activeStory = useMemo(() => stories.find((story) => story.id === activeStoryId), [stories, activeStoryId]);
   const novelGenre = activeStory?.genre || "auto";
@@ -294,7 +295,7 @@ export default function App() {
     updateStory((story) => {
       const current = story.glossary || emptyGlossary;
       const next = typeof action === "function" ? action(current) : action;
-      return { ...story, glossary: mergeStoryTerms([], next) };
+      return separateStoryItems({ ...story, glossary: mergeStoryTerms([], next) });
     });
   }, [updateStory]);
 
@@ -314,7 +315,7 @@ export default function App() {
         ? priorRecent : recent;
       if (characters === names && honorificTerms === titles && characterRelationships === relationships &&
           glossary === (story.glossary || emptyGlossary) && recentCharacters === priorRecent) return story;
-      return { ...story, characters, honorificTerms, characterRelationships, glossary, recentCharacters };
+      return separateStoryItems({ ...story, characters, honorificTerms, characterRelationships, glossary, recentCharacters });
     });
   }, [updateStory]);
 
@@ -415,7 +416,6 @@ export default function App() {
     contentSafetyMode,
     enableTtsEmotionTags,
     enableStoryNarration,
-    bypassCensorship,
     onDetectedMemory: autoSaveDetectedCharacters ? applyDetectedMemory : undefined,
     onAddApiLog: addApiLog
   });
@@ -492,6 +492,8 @@ export default function App() {
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             ready={isStorageLoaded}
+            storySaveStatus={storySaveStatus}
+            onRetryStorySave={() => setStorySaveAttempt((attempt) => attempt + 1)}
             includeInsights={includeInsights}
             setIncludeInsights={setIncludeInsights}
             reviewTranslation={reviewTranslation}
@@ -528,8 +530,6 @@ export default function App() {
             setEnableTtsEmotionTags={setEnableTtsEmotionTags}
             enableStoryNarration={enableStoryNarration}
             setEnableStoryNarration={setEnableStoryNarration}
-            bypassCensorship={bypassCensorship}
-            setBypassCensorship={setBypassCensorship}
             stories={stories}
             setStories={setStories}
             activeStoryId={activeStoryId}

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTranslationMemory } from "../src/translationMemory";
+import { createTranslationMemory, moveCharacterToStoryTerm, separateStoryItems } from "../src/translationMemory";
 import { mergeDetectedCharacters, mergeDetectedRelationships, resolveRelationshipCharacters } from "../src/types";
-import type { CharacterName, CharacterRelationship } from "../src/types";
+import type { CharacterName, CharacterRelationship, Story } from "../src/types";
 
 const wan: CharacterName = { original: "林晚", mapped: "Lâm Vãn", aliases: ["阿晚"], thirdPerson: "cô ấy" };
 const chen: CharacterName = { original: "陆沉", mapped: "Lục Trầm" };
@@ -105,4 +105,44 @@ test("a large profile sends matched and recent characters instead of the entire 
   assert.match(prompt, /Lâm Vãn/);
   assert.match(prompt, /Lục Trầm/);
   assert.doesNotMatch(prompt, /Người qua đường/);
+});
+
+test("items reported as characters go to the glossary, including conflicting and earlier chunk detections", () => {
+  const memory = createTranslationMemory({ characterNames: [wan], honorificTerms: [], characterRelationships: [] });
+  const jade = { original: "青璃", mapped: "Thanh Ly" };
+  memory.learn({ detectedCharacters: [jade] }, "林晚看着青璃。", "Lâm Vãn nhìn Thanh Ly.");
+  memory.learn({
+    detectedCharacters: [jade, { original: "大补丹", mapped: "Đại Bổ Đan" }, { ...wan, aliases: ["大补丹"] }],
+    detectedTerms: [{ ...jade, kind: "item" }]
+  }, "林晚把青璃和大补丹收入袋中。", "Lâm Vãn cất Thanh Ly và Đại Bổ Đan vào túi.");
+  assert.deepEqual(memory.detected.detectedCharacters.map(({ original, aliases }) => ({ original, aliases: aliases || [] })), [
+    { original: "林晚", aliases: [] }
+  ]);
+  assert.deepEqual(memory.detected.detectedTerms.map(({ original, kind }) => ({ original, kind })), [
+    { original: "青璃", kind: "item" },
+    { original: "大补丹", kind: "item" }
+  ]);
+  memory.learn({ detectedCharacters: [jade] }, "林晚拿出青璃。", "Lâm Vãn lấy Thanh Ly ra.");
+  assert.doesNotMatch(memory.prompt().split("Tên trường, địa danh")[0], /Thanh Ly|Đại Bổ Đan/);
+});
+
+test("migrating legacy items preserves confirmed names and removes only invalid relationships", () => {
+  const pill: CharacterName = { original: "大补丹", mapped: "Đại Bổ Đan", source: "auto" };
+  const confirmed: CharacterName = { original: "金灵丹", mapped: "Kim Linh Đan", source: "manual" };
+  const story: Story = {
+    id: "old", name: "Truyện", genre: "auto", pronoun: "auto", customPronoun: "",
+    characters: [wan, chen, pill, confirmed],
+    characterRelationships: [
+      { id: "legit", personA: wan.mapped, personB: chen.mapped, aToB: "tớ - cậu" },
+      { id: "wrong", personA: wan.mapped, personB: pill.mapped, aToB: "ta - ngươi" }
+    ]
+  };
+  const migrated = separateStoryItems(story);
+  assert.deepEqual(migrated.characters, [wan, chen, confirmed]);
+  assert.equal(migrated.glossary?.[0].kind, "item");
+  assert.deepEqual(migrated.characterRelationships?.map(({ id }) => id), ["legit"]);
+  const moved = moveCharacterToStoryTerm(migrated, confirmed, "item");
+  assert.deepEqual(moved.characters, [wan, chen]);
+  assert.deepEqual(moved.glossary?.map(({ source }) => source), ["auto", "manual"]);
+  assert.equal(separateStoryItems(moved), moved);
 });

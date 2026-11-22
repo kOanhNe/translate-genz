@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
-  Search, AlertTriangle, Users, Tag, UserCheck, Trash2, Pencil,
+  Search, Users, Tag, UserCheck, Trash2, Pencil,
   ArrowRight, Filter, Layers, Copy, Check, MoveRight
 } from "lucide-react";
 import {
@@ -13,7 +13,6 @@ export interface UnifiedCharacterTableProps {
   characterNames: CharacterName[];
   honorificTerms: HonorificTerm[];
   relationships: CharacterRelationship[];
-  onDeleteCharacter: (original: string) => void;
   onDeleteHonorific: (original: string) => void;
   onMoveCharacterToHonorific: (char: CharacterName) => void;
   onMoveHonorificToCharacter: (hon: HonorificTerm) => void;
@@ -39,7 +38,6 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
   characterNames,
   honorificTerms,
   relationships,
-  onDeleteCharacter,
   onDeleteHonorific,
   onMoveCharacterToHonorific,
   onMoveHonorificToCharacter,
@@ -47,7 +45,7 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
 }) => {
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState<"all" | UnifiedKind>("all");
-  const [showOnlyDuplicates, setShowOnlyDuplicates] = useState(false);
+  const [showOnlyDuplicates, setShowOnlyDuplicates] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // ============ BUILD UNIFIED ROWS ============
@@ -181,31 +179,7 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
     });
   }, [rows, search, kindFilter, showOnlyDuplicates]);
 
-  // ============ STATS ============
-  const stats = useMemo(() => {
-    const totalChars = characterNames.length;
-    const totalHon = honorificTerms.length;
-    const duplicateCross = rows.filter(
-      (r) => r.duplicateSeverity === "cross_kind"
-    ).length;
-    const duplicateSame = rows.filter(
-      (r) => r.duplicateSeverity === "same_kind"
-    ).length;
-    const duplicateMapped = rows.filter(
-      (r) => r.duplicateSeverity === "same_mapped"
-    ).length;
-    return {
-      total: rows.length,
-      totalChars,
-      totalHon,
-      duplicateCross,
-      duplicateSame,
-      duplicateMapped,
-    };
-  }, [rows, characterNames, honorificTerms]);
-
-  const totalDuplicates =
-    stats.duplicateCross + stats.duplicateSame + stats.duplicateMapped;
+  const totalDuplicates = rows.filter((row) => row.duplicateIds.length > 0).length;
 
   // ============ HANDLERS ============
   const handleCopyRow = (r: UnifiedRow) => {
@@ -249,71 +223,13 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
 
   return (
     <div className="space-y-3 animate-fadeIn">
-      {/* Header thống kê */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        <div className="p-2.5 bg-memory-soft border border-memory-line rounded-lg">
-          <div className="text-[10px] text-memory-muted uppercase font-bold">
-            Tổng mục
-          </div>
-          <div className="text-lg font-black text-memory-ink">{stats.total}</div>
-          <div className="text-[10px] text-memory-muted">
-            {stats.totalChars} nhân vật · {stats.totalHon} xưng hô
-          </div>
-        </div>
-        <div className="p-2.5 bg-memory-danger-fill border border-memory-danger-line rounded-lg">
-          <div className="text-[10px] text-memory-danger uppercase font-bold">
-            Trùng gốc khác loại
-          </div>
-          <div className="text-lg font-black text-memory-danger">
-            {stats.duplicateCross}
-          </div>
-          <div className="text-[10px] text-memory-danger">Cần xử lý ngay</div>
-        </div>
-        <div className="p-2.5 bg-memory-warning-fill border border-memory-warning-line rounded-lg">
-          <div className="text-[10px] text-memory-warning uppercase font-bold">
-            Trùng gốc cùng loại
-          </div>
-          <div className="text-lg font-black text-memory-warning">
-            {stats.duplicateSame}
-          </div>
-          <div className="text-[10px] text-memory-warning">Lỗi dữ liệu</div>
-        </div>
-        <div className="p-2.5 bg-memory-warning-fill border border-memory-warning-line rounded-lg">
-          <div className="text-[10px] text-memory-warning uppercase font-bold">
-            Trùng tên dịch
-          </div>
-          <div className="text-lg font-black text-memory-warning">
-            {stats.duplicateMapped}
-          </div>
-          <div className="text-[10px] text-memory-warning">Cần xem lại</div>
-        </div>
-      </div>
-
-      {/* Cảnh báo tổng */}
-      {stats.duplicateCross > 0 && (
-        <div className="p-3 bg-memory-danger-fill border border-memory-danger-line rounded-xl flex items-start gap-2.5 shadow-lg">
-          <AlertTriangle className="w-5 h-5 text-memory-danger shrink-0 mt-0.5" />
-          <div className="text-xs text-memory-danger leading-relaxed">
-            <p className="font-bold text-memory-danger">
-              Phát hiện {stats.duplicateCross} mục bị trùng tên gốc giữa các
-              bảng khác loại!
-            </p>
-            <p className="text-memory-danger mt-0.5">
-              Ví dụ một cái tên vừa nằm ở bảng Nhân Vật vừa ở bảng Xưng Hô →
-              AI sẽ nhầm lẫn khi dịch. Bấm{" "}
-              <strong className="text-memory-ink">Chuyển loại</strong> hoặc{" "}
-              <strong className="text-memory-ink">Xóa</strong> để xử lý.
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* Filter bar */}
       <div className="bg-memory-surface p-2.5 rounded-xl border border-memory-line flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-memory-muted" />
           <input
             type="text"
+            aria-label="Tìm trong bảng đối chiếu"
             placeholder="Tìm theo tên gốc, tên dịch, vai trò..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -322,6 +238,7 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
         </div>
 
         <select
+          aria-label="Loại mục cần đối chiếu"
           value={kindFilter}
           onChange={(e) => setKindFilter(e.target.value as any)}
           className="bg-memory-soft border border-memory-line rounded-lg px-2.5 py-1.5 text-xs text-memory-ink outline-none cursor-pointer"
@@ -334,6 +251,7 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
 
         <button
           type="button"
+          aria-pressed={showOnlyDuplicates}
           onClick={() => setShowOnlyDuplicates((p) => !p)}
           className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all flex items-center gap-1 cursor-pointer ${
             showOnlyDuplicates
@@ -342,7 +260,7 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
           }`}
         >
           <Filter className="w-3.5 h-3.5" />
-          Chỉ trùng lặp ({totalDuplicates})
+          Chỉ các mục trùng ({totalDuplicates})
         </button>
       </div>
 
@@ -479,20 +397,14 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
                           </button>
                         )}
 
-                        <button
+                        {r.kind !== "character" && <button
                           type="button"
-                          onClick={() => {
-                            if (r.kind === "character") {
-                              onDeleteCharacter(r.original);
-                            } else {
-                              onDeleteHonorific(r.original);
-                            }
-                          }}
+                          onClick={() => onDeleteHonorific(r.original)}
                           className="p-1 text-memory-muted hover:text-memory-danger rounded hover:bg-memory-tint transition-colors cursor-pointer"
                           title="Xóa"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>

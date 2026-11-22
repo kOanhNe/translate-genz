@@ -46,21 +46,23 @@ npm start
 3. Bấm **Dịch sang tiếng Việt** hoặc nhấn **Ctrl / ⌘ + Enter**. Dùng **Esc** để dừng yêu cầu đang chạy.
 4. Sao chép bản dịch từ ô bên phải. Với SRT và VTT, máy chủ dịch phần lời thoại và giữ chỉ mục, mốc thời gian cùng cấu trúc dòng của tệp.
 
-Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để giữ chất hài và khẩu ngữ ở những câu phù hợp. Bạn có thể chỉnh **Độ bắt trend** trong **Tùy chọn dịch**.
+Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để giữ chất hài và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Lượt dịch và lượt soát đều dùng mức đã chọn.
+
+Trong **Tùy chọn dịch**, **Cách diễn đạt → Sát nguyên tác** mặc định dịch cả lời chửi và từ nhạy cảm theo đúng nghĩa, đúng mức độ. Chọn **Nói giảm cho quảng cáo** nếu muốn dùng từ nhẹ hơn.
 
 ### Trích chữ Trung từ video
 
 Dùng công cụ OCR trong [video-ocr-srt](video-ocr-srt/README.md) để khoanh vùng chữ xuất hiện trên khung hình và xuất tệp `.zh.srt` có mốc thời gian. Sau đó chọn **Mở tệp** trong Translate Gen Z để dịch phụ đề.
 
-### Soát nghĩa với bản gốc
+### Soát nghĩa và biên tập câu
 
-**Soát nghĩa với bản gốc** bật mặc định. Sau khi dịch, Gemini nhận thêm một yêu cầu cho mỗi đoạn để đối chiếu bản nháp với nguyên văn. Lượt này tìm các lỗi như nhầm người nói, mất phủ định, sai số lượng, lược ý hoặc chèn slang làm đổi sắc thái.
+**Soát nghĩa và biên tập câu** bật mặc định. Sau khi dịch, Gemini nhận thêm một yêu cầu cho mỗi đoạn để đối chiếu bản nháp với nguyên văn. Lượt này sửa lỗi nghĩa và làm mượt những đoạn còn dịch sát chữ, giữ giọng người kể, xưng hô và nhịp của nguyên tác.
 
 Khi có trích đoạn sửa, mở **Đối chiếu những chỗ đã sửa** để xem câu Trung, bản nháp và bản sửa. Ứng dụng báo ngay nếu còn phần chưa đối chiếu được. Tắt tùy chọn này khi cần giảm thời gian chờ hoặc tiết kiệm lượt gọi API.
 
 ## Bộ nhớ truyện
 
-Mở **Bộ nhớ truyện** và chọn hồ sơ đang dịch. Bảng có ba trang để xem, tìm và sửa từng dòng.
+Mở **Bộ nhớ truyện** và chọn hồ sơ đang dịch. Nút **Quản lý** cạnh danh sách hồ sơ mở các thao tác tạo, đổi tên và xóa. Khi xóa hồ sơ cuối cùng, ứng dụng mở một hồ sơ trống. Bảng có ba trang để xem, tìm và sửa từng dòng.
 
 | Trang | Các mục đã lưu |
 | --- | --- |
@@ -70,7 +72,7 @@ Mở **Bộ nhớ truyện** và chọn hồ sơ đang dịch. Bảng có ba tra
 
 Ví dụ, Trần Uyên nói với Thiên Hạ **ta – nàng**, chiều ngược lại **ta – chàng**. Có thể lưu ngôi ba của Trần Uyên là `hắn / chàng ấy` và của Thiên Hạ là `nàng ấy`. Sửa cột ngôi ba trong bảng xưng hô sẽ cập nhật hồ sơ của người tương ứng.
 
-Khi bật **Tự lưu mục AI phát hiện**, ứng dụng bổ sung các mục có căn cứ sau mỗi lượt dịch. Các cách dịch và xưng hô đã sửa tay được ưu tiên. Trong bảng **Nhân vật**, bấm nút cây bút trên dòng cần sửa hoặc bấm **Hợp nhất tên** để xem các cặp tên tương đồng. Tên gốc được gộp trở thành biệt danh và các cặp xưng hô chuyển về nhân vật được giữ. Dùng **Hoàn tác gộp** trước khi lưu thay đổi mới vào bảng Nhân vật hoặc Xưng hô.
+Khi bật **Tự lưu mục AI phát hiện**, ứng dụng bổ sung các mục có căn cứ sau mỗi lượt dịch. Các cách dịch và xưng hô đã sửa tay được ưu tiên. Trong bảng **Nhân vật**, bấm nút cây bút để chỉnh sửa hoặc chuyển một mục phân loại sai sang **Thuật ngữ truyện**. Bảng Thuật ngữ có bộ lọc **Vật phẩm / phần thưởng**. Dùng **Kiểm tra tên trùng** để xem từng cặp và chọn tên giữ lại. Tên gốc được gộp trở thành biệt danh và các cặp xưng hô chuyển về nhân vật được giữ. Dùng **Hoàn tác gộp** trước khi lưu thay đổi mới vào bảng Nhân vật hoặc Xưng hô.
 
 ### Lưu trữ, sao lưu và chuyển máy
 

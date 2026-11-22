@@ -36,6 +36,18 @@ export const chineseVietnameseQuality = [
     focus: "Giữ cái hài ở chi tiết chưa cắm điện. Không bịa chuyện máy hỏng hoặc thay đổi thái độ."
   },
   {
+    id: "story-rhythm",
+    source: "林晚把伞往陆沉那边挪了挪，自己的肩头却湿了一片。陆沉看了一眼，没有说话。\n\n“你再往那边躲，我可真不管你了。”她小声说。",
+    reference: "Lâm Vãn nhích ô về phía Lục Trầm. Vai áo cô thì đã ướt một mảng. Anh liếc nhìn, chẳng nói gì.\n\n“Cậu còn né sang bên đấy nữa là tớ mặc kệ thật đấy.” Cô nói khẽ.",
+    focus: "Giữ đúng người nghiêng ô, người bị ướt và người lên tiếng. Tách câu theo nhịp Việt, giữ lời nhắc nhẹ và xuống đoạn cho lời thoại."
+  },
+  {
+    id: "profanity-and-slang",
+    source: "“妈的，你又反悔了？”她低声骂道。",
+    reference: "“Mẹ kiếp, cậu lại quay xe à?” Cô chửi khẽ.",
+    focus: "Giữ câu chửi và tiếng chửi khẽ. Người kia lại đổi ý. Giữ câu hỏi, tránh che từ hoặc tăng mức xúc phạm."
+  },
+  {
     id: "literal",
     source: "她抱起受伤的狗，把它送到医院检查血液。",
     reference: "Cô ấy bế con chó bị thương lên rồi đưa nó đến bệnh viện để xét nghiệm máu.",

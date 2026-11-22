@@ -1,5 +1,5 @@
-import { Fragment, useId, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { BookOpen, ChevronLeft, ChevronRight, Merge, Pencil, Plus, Search, Trash2, Undo2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { BookOpen, ChevronLeft, ChevronRight, Merge, Pencil, Plus, Search, Settings2, Trash2, Undo2, X } from "lucide-react";
 import { CharacterMergeSuggestions, type CharacterMerge } from "../CharacterMergeSuggestions";
 import {
   getCanonicalPairKey, isBarePronoun, isKinshipOrHonorificTerm, memoryKey, normalizeAliases,
@@ -9,6 +9,31 @@ import {
 export type MemorySheet = "people" | "relationships" | "glossary";
 type Row = { id: string; cells: string[]; display?: string[]; person?: CharacterName };
 type Draft = { row: Row | null; cells: string[] };
+
+function SheetRowDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  return (
+    <dialog ref={ref} className="profile-dialog" aria-labelledby={titleId} onCancel={(event) => {
+      event.preventDefault();
+      onClose();
+    }} onKeyDown={(event) => {
+      event.stopPropagation();
+      if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+    }}>
+      <div className="profile-dialog-header">
+        <h2 id={titleId}>{title}</h2>
+        <button type="button" className="quiet-button" aria-label="Đóng" onClick={onClose}><X size={17} /></button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
 
 const SHEETS = {
   people: { label: "Nhân vật", columns: ["RAW", "Tên Việt", "Ngôi ba", "Vai trò", "Biệt danh", "Ghi chú"] },
@@ -28,6 +53,7 @@ type ArraySetter<T> = Dispatch<SetStateAction<T[]>>;
 interface Props {
   sheet: MemorySheet;
   onSheetChange: (sheet: MemorySheet) => void;
+  onManageProfiles: () => void;
   stories: Story[];
   activeStoryId: string;
   setActiveStoryId: (id: string) => void;
@@ -37,6 +63,7 @@ interface Props {
   setPeople: ArraySetter<CharacterName>;
   setRelationships: ArraySetter<CharacterRelationship>;
   setGlossary: ArraySetter<StoryTerm>;
+  onMovePersonToTerm: (person: CharacterName, kind: StoryTerm["kind"]) => void;
   autoSave: boolean;
   setAutoSave: (value: boolean) => void;
   detectedCount: number;
@@ -49,15 +76,19 @@ interface Props {
 }
 
 export function StoryMemorySheet({
-  sheet, onSheetChange, stories, activeStoryId, setActiveStoryId, people, relationships, glossary, setPeople,
-  setRelationships, setGlossary, autoSave, setAutoSave, detectedCount, onApplyDetected,
+  sheet, onSheetChange, onManageProfiles, stories, activeStoryId, setActiveStoryId, people, relationships, glossary, setPeople,
+  setRelationships, setGlossary, onMovePersonToTerm, autoSave, setAutoSave, detectedCount, onApplyDetected,
   detectedPeople, onSaveDetectedPerson, onMergeCharacters, onUndoMerge, originalInputRef
 }: Props) {
   const mergePanelId = useId();
   const [showMerge, setShowMerge] = useState(false);
   const [query, setQuery] = useState("");
+  const [termKind, setTermKind] = useState<"all" | StoryTerm["kind"]>("all");
   const [page, setPage] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [draftError, setDraftError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Row | null>(null);
+  const [moveKind, setMoveKind] = useState<StoryTerm["kind"] | null>(null);
   const [notice, setNotice] = useState("");
   const columns: readonly string[] = SHEETS[sheet].columns;
 
@@ -90,10 +121,10 @@ export function StoryMemorySheet({
 
   const filtered = useMemo(() => {
     const keyword = memoryKey(query);
-    return !keyword ? rows : rows.filter((row) =>
-      [...row.cells, ...(row.display || [])].some((cell) => memoryKey(cell).includes(keyword))
+    return rows.filter((row) => (sheet !== "glossary" || termKind === "all" || row.cells[2] === termKind) &&
+      (!keyword || [...row.cells, ...(row.display || [])].some((cell) => memoryKey(cell).includes(keyword)))
     );
-  }, [rows, query]);
+  }, [rows, query, sheet, termKind]);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, pages - 1);
 
@@ -103,15 +134,18 @@ export function StoryMemorySheet({
     setShowMerge(false);
     setDraft(null);
     setQuery("");
+    setTermKind("all");
     setPage(0);
     setNotice("");
   }
 
   function startDraft(row?: Row) {
     const cells = row ? [...row.cells] : columns.map(() => "");
-    if (!row && sheet === "glossary") cells[2] = "other";
+    if (!row && sheet === "glossary") cells[2] = termKind === "all" ? "other" : termKind;
     setShowMerge(false);
     setDraft({ row: row ?? null, cells });
+    setDraftError("");
+    setMoveKind(null);
     setNotice("");
   }
 
@@ -130,7 +164,7 @@ export function StoryMemorySheet({
     const originalRow = draft.row;
     const [first, second, third, fourth, fifth, sixth, seventh, eighth] = draft.cells.map((value) => value.trim());
     if (!first || !second) {
-      setNotice(sheet === "relationships" ? "Chọn cả hai nhân vật." : "Nhập từ gốc và cách dịch tiếng Việt.");
+      setDraftError(sheet === "relationships" ? "Chọn cả hai nhân vật." : "Nhập từ gốc và cách dịch tiếng Việt.");
       return;
     }
 
@@ -138,13 +172,14 @@ export function StoryMemorySheet({
       const previous = originalRow?.person;
       const aliases = normalizeAliases([...fifth.split(/[,，、]/), ...(previous && previous.original !== first ? [previous.original] : [])], first);
       if ([first, ...aliases].some((value) => isBarePronoun(value) || isKinshipOrHonorificTerm(value))) {
-        setNotice("Dùng tên riêng cho cột RAW. Đại từ thuộc cột Ngôi ba.");
+        setDraftError("Dùng tên riêng cho cột RAW. Đại từ thuộc cột Ngôi ba.");
         return;
       }
-      const names = new Set([first, ...aliases].map(memoryKey));
+      const savedNames = new Set(previous ? [previous.original, ...(previous.aliases || [])].map(memoryKey) : []);
+      const names = new Set([first, ...aliases].map(memoryKey).filter((key) => !savedNames.has(key)));
       if (people.some((person) => person !== previous && [person.original, ...(person.aliases || [])]
         .some((value) => names.has(memoryKey(value))))) {
-        setNotice("Tên gốc hoặc biệt danh này đã thuộc một nhân vật khác.");
+        setDraftError("Tên gốc hoặc biệt danh này đã thuộc một nhân vật khác.");
         return;
       }
       const person: CharacterName = {
@@ -160,17 +195,17 @@ export function StoryMemorySheet({
       const a = resolveCharacter(people, first);
       const b = resolveCharacter(people, second);
       if (memoryKey(first) === memoryKey(second) || (a && a === b)) {
-        setNotice("A và B phải là hai nhân vật khác nhau.");
+        setDraftError("A và B phải là hai nhân vật khác nhau.");
         return;
       }
       if (!third && !fourth) {
-        setNotice("Nhập ít nhất một chiều xưng hô.");
+        setDraftError("Nhập ít nhất một chiều xưng hô.");
         return;
       }
       const key = getCanonicalPairKey(a?.original || first, b?.original || second);
       if (relationships.some((row) => row.id !== originalRow?.id &&
           getCanonicalPairKey(row.personAOriginal || row.personA, row.personBOriginal || row.personB) === key)) {
-        setNotice("Cặp này đã có trong bảng. Hãy sửa dòng hiện có.");
+        setDraftError("Cặp này đã có trong bảng. Hãy sửa dòng hiện có.");
         return;
       }
       if ((a && fifth !== (a.thirdPerson || "")) || (b && sixth !== (b.thirdPerson || ""))) {
@@ -197,16 +232,17 @@ export function StoryMemorySheet({
       setRelationships((current) => originalRow ? current.map((item) => item.id === originalRow.id ? row : item) : [...current, row]);
     } else {
       if (isBarePronoun(first)) {
-        setNotice("Cách gọi riêng của nhân vật được lưu ở cột Ngôi ba.");
+        setDraftError("Cách gọi riêng của nhân vật được lưu ở cột Ngôi ba.");
         return;
       }
       if (glossary.some((term) => term.original !== originalRow?.id && memoryKey(term.original) === memoryKey(first))) {
-        setNotice("Từ gốc này đã có trong bảng thuật ngữ.");
+        setDraftError("Từ gốc này đã có trong bảng thuật ngữ.");
         return;
       }
       const term: StoryTerm = { original: first, mapped: second, kind: third as StoryTerm["kind"], note: fourth || undefined, source: "manual" };
       setGlossary((current) => originalRow ? current.map((item) => item.original === originalRow.id ? term : item) : [...current, term]);
     }
+    if (sheet === "glossary" && termKind !== "all" && termKind !== third) setTermKind("all");
     if (!originalRow) {
       setQuery("");
       setPage(Math.floor(rows.length / PAGE_SIZE));
@@ -216,21 +252,12 @@ export function StoryMemorySheet({
   }
 
   function removeRow(row: Row) {
-    const name = sheet === "relationships" ? row.display?.slice(0, 2).join(" ↔ ") : row.cells[1];
-    const removedOriginal = row.person?.original;
-    const removesRelationships = removedOriginal !== undefined &&
-      !people.some((person) => person !== row.person && memoryKey(person.original) === memoryKey(removedOriginal));
-    const related = removesRelationships ? " và các cặp xưng hô liên quan" : "";
-    if (!window.confirm(`Xóa “${name}”${related}?`)) return;
     if (sheet === "people") {
       setPeople((current) => current.filter((person) => person !== row.person));
-      if (removesRelationships) setRelationships((current) => current.filter((item) =>
-        memoryKey(item.personAOriginal || "") !== memoryKey(removedOriginal) &&
-        memoryKey(item.personBOriginal || "") !== memoryKey(removedOriginal)
-      ));
     }
     else if (sheet === "relationships") setRelationships((current) => current.filter((item) => item.id !== row.id));
     else setGlossary((current) => current.filter((term) => term.original !== row.id));
+    setDeleteTarget(null);
     setNotice("Đã xóa dòng.");
   }
 
@@ -254,32 +281,20 @@ export function StoryMemorySheet({
       onChange={(event) => updateField(index, event.target.value)} />;
   }
 
-  function renderDraft() {
-    if (!draft) return null;
-    return <tr className="sheet-editing" onKeyDown={(event) => {
-      if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) saveDraft();
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setDraft(null);
-        setNotice("");
-      }
-    }}>
-      {draft.cells.map((value, index) => <td key={columns[index]}>{editCell(value, index)}</td>)}
-      <td className="sheet-row-actions"><div className="sheet-actions">
-        <button type="button" className="primary-button" onClick={saveDraft}>Lưu dòng</button>
-        <button type="button" onClick={() => { setDraft(null); setNotice(""); }}>Hủy</button>
-      </div></td>
-    </tr>;
-  }
-
   return (
     <section className="story-sheet translation-board" aria-label="Bảng bộ nhớ truyện">
       <div className="sheet-topbar">
-        <label className="sheet-profile"><BookOpen size={17} aria-hidden="true" /> Hồ sơ truyện
-          <select value={activeStoryId} disabled={Boolean(draft)} onChange={(event) => setActiveStoryId(event.target.value)}>
-            {stories.map((story) => <option key={story.id} value={story.id}>{story.name}</option>)}
-          </select>
-        </label>
+        <div className="sheet-profile-control">
+          <label className="sheet-profile"><BookOpen size={17} aria-hidden="true" /> Hồ sơ truyện
+            <select value={activeStoryId} disabled={Boolean(draft)} onChange={(event) => setActiveStoryId(event.target.value)}>
+              {stories.map((story) => <option key={story.id} value={story.id}>{story.name}</option>)}
+            </select>
+          </label>
+          <button type="button" className="sheet-button" aria-label="Quản lý hồ sơ truyện" aria-haspopup="dialog"
+            disabled={Boolean(draft)} onClick={onManageProfiles}>
+            <Settings2 size={15} /> Quản lý
+          </button>
+        </div>
         <label className="sheet-autosave"><input type="checkbox" checked={autoSave} onChange={(event) => setAutoSave(event.target.checked)} /> Tự lưu mục AI phát hiện</label>
         {!autoSave && detectedCount > 0 && <button type="button" className="sheet-button" disabled={Boolean(draft)} onClick={onApplyDetected}>Lưu {detectedCount} mục đã phát hiện</button>}
       </div>
@@ -294,6 +309,13 @@ export function StoryMemorySheet({
           ref={originalInputRef} value={query} disabled={Boolean(draft)}
           onChange={(event) => { setQuery(event.target.value); setPage(0); }} /></label>
         <div className="sheet-tool-actions">
+          {sheet === "glossary" && <select aria-label="Lọc loại thuật ngữ" value={termKind} onChange={(event) => {
+            setTermKind(event.target.value as typeof termKind);
+            setPage(0);
+          }}>
+            <option value="all">Tất cả thuật ngữ</option>
+            {Object.entries(STORY_TERM_KINDS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+          </select>}
           {sheet === "people" && <>
             {onUndoMerge && <button type="button" className="sheet-button" disabled={Boolean(draft)} onClick={() => {
               onUndoMerge();
@@ -301,7 +323,7 @@ export function StoryMemorySheet({
             }}><Undo2 size={15} /> Hoàn tác gộp</button>}
             <button type="button" className="sheet-button" disabled={Boolean(draft)} aria-expanded={showMerge}
               aria-controls={mergePanelId} onClick={() => setShowMerge((open) => !open)}>
-              <Merge size={15} /> Hợp nhất tên
+              <Merge size={15} /> Kiểm tra tên trùng
             </button>
           </>}
           <button type="button" className="primary-button" disabled={Boolean(draft)} onClick={() => startDraft()}><Plus size={15} /> Thêm dòng</button>
@@ -322,22 +344,74 @@ export function StoryMemorySheet({
             <tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}<th scope="col" className="sheet-row-actions">Thao tác</th></tr>
           </thead>
           <tbody>
-            {draft?.row === null && renderDraft()}
-            {filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((row) =>
-              draft?.row?.id === row.id ? <Fragment key={row.id}>{renderDraft()}</Fragment> : (
+            {filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((row) => (
                 <tr key={row.id}>
                   {(row.display || row.cells).map((cell, index) => <td key={columns[index]} lang={sheet !== "relationships" && index === 0 ? "zh" : undefined}>{cell || <span className="sheet-empty-cell">—</span>}</td>)}
                   <td className="sheet-row-actions"><div className="sheet-actions">
                     <button type="button" disabled={Boolean(draft)} aria-label={`Sửa ${sheet === "relationships" ? row.display?.slice(0, 2).join(" ↔ ") : row.cells[1]}`} onClick={() => startDraft(row)}><Pencil size={14} /></button>
-                    <button type="button" disabled={Boolean(draft)} aria-label={`Xóa ${sheet === "relationships" ? row.display?.slice(0, 2).join(" ↔ ") : row.cells[1]}`} onClick={() => removeRow(row)}><Trash2 size={14} /></button>
+                    <button type="button" disabled={Boolean(draft)} aria-label={`Xóa ${sheet === "relationships" ? row.display?.slice(0, 2).join(" ↔ ") : row.cells[1]}`} onClick={() => setDeleteTarget(row)}><Trash2 size={14} /></button>
                   </div></td>
                 </tr>
               ))}
           </tbody>
         </table>
       </div>
+      {draft && <SheetRowDialog title={`${draft.row ? "Sửa" : "Thêm"} ${SHEETS[sheet].label.toLowerCase()}`} onClose={() => setDraft(null)}>
+        {moveKind && draft.row?.person ? (
+          <div className="sheet-entry-form">
+            <p className="sheet-entry-wide">Chuyển “{draft.row.person.mapped}” sang Thuật ngữ truyện. Các cặp xưng hô của dòng này sẽ được dọn khi không còn nhân vật liên kết.</p>
+            <label>Loại thuật ngữ
+              <select value={moveKind} autoFocus onChange={(event) => setMoveKind(event.target.value as StoryTerm["kind"])}>
+                {Object.entries(STORY_TERM_KINDS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+              </select>
+            </label>
+            <div className="profile-actions sheet-entry-wide">
+              <button type="button" className="sheet-button" onClick={() => setMoveKind(null)}>Quay lại</button>
+              <button type="button" className="primary-button" onClick={() => {
+                const person = draft.row?.person;
+                if (!person) return;
+                onMovePersonToTerm(person, moveKind);
+                selectSheet("glossary");
+                setQuery(person.original);
+                setTermKind(moveKind);
+                setNotice("Đã chuyển dòng sang Thuật ngữ truyện.");
+              }}>Xác nhận chuyển</button>
+            </div>
+          </div>
+        ) : (
+          <div className="sheet-entry-form" onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
+              event.preventDefault();
+              saveDraft();
+            }
+          }}>
+            {draft.cells.map((value, index) => <label key={columns[index]}>{columns[index]}{editCell(value, index)}</label>)}
+            {draftError && <p role="alert" className="profile-storage-error sheet-entry-wide">{draftError}</p>}
+            <div className="sheet-entry-actions sheet-entry-wide">
+              {draft.row?.person && <button type="button" className="sheet-button" onClick={() => {
+                const original = memoryKey(draft.row?.person?.original);
+                setMoveKind(glossary.find((term) => memoryKey(term.original) === original)?.kind || "item");
+              }}>Chuyển sang thuật ngữ</button>}
+              <div className="profile-actions">
+                <button type="button" className="sheet-button" onClick={() => setDraft(null)}>Hủy</button>
+                <button type="button" className="primary-button" onClick={saveDraft}>Lưu dòng</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </SheetRowDialog>}
+      {deleteTarget && <SheetRowDialog title="Xóa dòng" onClose={() => setDeleteTarget(null)}>
+        <div className="profile-confirm">
+          <p>Xóa “{sheet === "relationships" ? deleteTarget.display?.slice(0, 2).join(" ↔ ") : deleteTarget.cells[1]}” khỏi bảng?</p>
+          {sheet === "people" && <p>Các cặp xưng hô không còn nhân vật liên kết cũng sẽ được dọn.</p>}
+          <div className="profile-actions">
+            <button type="button" className="sheet-button" autoFocus onClick={() => setDeleteTarget(null)}>Giữ lại</button>
+            <button type="button" className="primary-button profile-danger-action" onClick={() => removeRow(deleteTarget)}>Xác nhận xóa</button>
+          </div>
+        </div>
+      </SheetRowDialog>}
       {!filtered.length && !draft && <p className="sheet-empty">
-        {query ? "Không tìm thấy dòng phù hợp." : "Chưa có mục nào. Bạn có thể thêm dòng hoặc lưu các mục AI phát hiện khi dịch."}
+        {query || (sheet === "glossary" && termKind !== "all") ? "Không tìm thấy dòng phù hợp." : "Chưa có mục nào. Bạn có thể thêm dòng hoặc lưu các mục AI phát hiện khi dịch."}
       </p>}
       <div className="sheet-footer">
         <span role="status">{notice || (filtered.length ? `${filtered.length} dòng` : "")}</span>
