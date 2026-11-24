@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTranslationMemory, mergeStoryCharacterPairs, moveCharacterToStoryTerm, separateStoryItems } from "../src/translationMemory";
-import { mergeDetectedCharacters, mergeDetectedRelationships, resolveRelationshipCharacters } from "../src/types";
+import { createTranslationMemory, mergeStoryCharacterPairs, moveCharacterToHonorific, moveCharacterToStoryTerm, separateStoryItems } from "../src/translationMemory";
+import { detectMergeSuggestions, suggestedMerge } from "../src/characterDuplicateDetection";
+import { isKinshipOrHonorificTerm, mergeDetectedCharacters, mergeDetectedRelationships, resolveRelationshipCharacters } from "../src/types";
 import type { CharacterName, CharacterRelationship, Story } from "../src/types";
 
 const wan: CharacterName = { original: "林晚", mapped: "Lâm Vãn", aliases: ["阿晚"], thirdPerson: "cô ấy" };
@@ -177,3 +178,107 @@ test("migrating legacy items preserves confirmed names and removes only invalid 
   assert.deepEqual(moved.glossary?.map(({ source }) => source), ["auto", "manual"]);
   assert.equal(separateStoryItems(moved), moved);
 });
+
+test("kinship terms like cha, me, daddy are routed to honorifics instead of characters", () => {
+  assert.equal(isKinshipOrHonorificTerm("cha"), true);
+  assert.equal(isKinshipOrHonorificTerm("Mẹ"), true);
+  assert.equal(isKinshipOrHonorificTerm("Daddy"), true);
+  assert.equal(isKinshipOrHonorificTerm("爹地"), true);
+  assert.equal(isKinshipOrHonorificTerm("爸爸"), true);
+  assert.equal(isKinshipOrHonorificTerm("妈妈"), true);
+  assert.equal(isKinshipOrHonorificTerm("mẹ ơi!"), true);
+  assert.equal(isKinshipOrHonorificTerm("我爸"), true);
+  assert.equal(isKinshipOrHonorificTerm("Sếp Charlie"), false);
+  assert.equal(isKinshipOrHonorificTerm("Tiểu An"), false);
+  assert.equal(isKinshipOrHonorificTerm("林晚"), false);
+
+  const memory = createTranslationMemory({ characterNames: [], honorificTerms: [], characterRelationships: [] });
+  memory.learn({
+    detectedCharacters: [
+      { original: "林晚", mapped: "Lâm Vãn", role: "Nữ chính" },
+      { original: "爹地", mapped: "Daddy", role: "Cha" },
+      { original: "爸爸", mapped: "Cha", role: "Cha" },
+      { original: "妈妈", mapped: "Mẹ", role: "Mẹ" },
+      { original: "老妈", mapped: "mẹ", role: "Mẹ" }
+    ]
+  }, "林晚喊了一声爹地、爸爸和妈妈，老妈笑了。", "Lâm Vãn gọi một tiếng Daddy, Cha và Mẹ, mẹ bật cười.");
+
+  assert.deepEqual(memory.detected.detectedCharacters.map(({ original }) => original), ["林晚"]);
+  assert.deepEqual(
+    memory.detected.detectedHonorifics.map(({ original, mapped, type }) => ({ original, mapped, type })),
+    [
+      { original: "爹地", mapped: "Daddy", type: "kinship" },
+      { original: "爸爸", mapped: "Cha", type: "kinship" },
+      { original: "妈妈", mapped: "Mẹ", type: "kinship" },
+      { original: "老妈", mapped: "mẹ", type: "kinship" }
+    ]
+  );
+
+  const legacy: Story = {
+    id: "kinship-legacy", name: "Truyện", genre: "modern", pronoun: "auto", customPronoun: "",
+    characters: [
+      wan,
+      { original: "Charlie", mapped: "Sếp Charlie", role: "Trưởng phòng" },
+      { original: "爹地", mapped: "Daddy", role: "Cha", source: "auto" },
+      { original: "妈妈", mapped: "Mẹ", role: "Mẹ", source: "auto" },
+      { original: "某尊者", mapped: "Tôn giả", role: "Danh xưng" }
+    ],
+    characterRelationships: [
+      { id: "r1", personA: wan.mapped, personB: "Daddy", aToB: "con - daddy" }
+    ]
+  };
+  const cleaned = separateStoryItems(legacy);
+  assert.deepEqual(cleaned.characters.map(({ original }) => original), ["林晚", "Charlie", "某尊者"]);
+  assert.deepEqual(cleaned.honorificTerms?.map(({ original, mapped, type }) => ({ original, mapped, type })), [
+    { original: "爹地", mapped: "Daddy", type: "kinship" },
+    { original: "妈妈", mapped: "Mẹ", type: "kinship" }
+  ]);
+  assert.deepEqual(cleaned.characterRelationships, []);
+
+  const manualMoved = moveCharacterToHonorific(cleaned, cleaned.characters[2], "honorific");
+  assert.deepEqual(manualMoved.characters.map(({ original }) => original), ["林晚", "Charlie"]);
+  assert.equal(manualMoved.honorificTerms?.some((h) => h.original === "某尊者" && h.type === "honorific"), true);
+});
+
+test("duplicate character detection catches nicknames, titles, diacritics and avoids false positives", () => {
+  const nickFirst: CharacterName = { original: "阿晚", mapped: "A Vãn" };
+  const fullWan: CharacterName = { original: "林晚", mapped: "Lâm Vãn", role: "Nữ chính" };
+  const redupWan: CharacterName = { original: "晚晚", mapped: "Vãn Vãn" };
+  const missLin: CharacterName = { original: "林小姐", mapped: "Lâm tiểu thư" };
+  const otherLin: CharacterName = { original: "林强", mapped: "Lâm Cường" };
+  const bossLu: CharacterName = { original: "陆总", mapped: "Lục Tổng" };
+  const tradLu: CharacterName = { original: "陸沉", mapped: "Lục Thầm" };
+  const charlieA: CharacterName = { original: "Charlie", mapped: "Charlie" };
+  const charlieB: CharacterName = { original: "查理", mapped: "Sếp Charlie" };
+  const noDiacritics: CharacterName = { original: "林晚 ", mapped: "Lam Van" };
+  const extra1: CharacterName = { original: "路人1", mapped: "Người qua đường 1" };
+  const extra2: CharacterName = { original: "路人2", mapped: "Người qua đường 2" };
+  const sib1: CharacterName = { original: "林大宝", mapped: "Lâm Đại Bảo" };
+  const sib2: CharacterName = { original: "林二宝", mapped: "Lâm Nhị Bảo" };
+
+  const pairs = detectMergeSuggestions([
+    nickFirst, fullWan, redupWan, missLin, otherLin, chen, bossLu, tradLu,
+    charlieA, charlieB, noDiacritics, extra1, extra2, sib1, sib2
+  ]);
+
+  const hasPair = (a: CharacterName, b: CharacterName) =>
+    pairs.some((p) => (p.charA === a && p.charB === b) || (p.charA === b && p.charB === a));
+
+  assert.equal(hasPair(nickFirst, fullWan), true);
+  assert.equal(hasPair(redupWan, fullWan), true);
+  assert.equal(hasPair(missLin, fullWan), true);
+  assert.equal(hasPair(bossLu, chen), true);
+  assert.equal(hasPair(tradLu, chen), true);
+  assert.equal(hasPair(charlieA, charlieB), true);
+  assert.equal(hasPair(noDiacritics, fullWan), true);
+
+  // Guard against false positives
+  assert.equal(hasPair(fullWan, otherLin), false);
+  assert.equal(hasPair(extra1, extra2), false);
+  assert.equal(hasPair(sib1, sib2), false);
+
+  // Smart default keep prefers canonical full name over nickname even when nickname comes first
+  const nickPair = pairs.find((p) => (p.charA === nickFirst && p.charB === fullWan) || (p.charA === fullWan && p.charB === nickFirst))!;
+  assert.equal(suggestedMerge(nickPair).keep, fullWan);
+});
+

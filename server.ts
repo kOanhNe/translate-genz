@@ -1121,7 +1121,7 @@ Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người
 const SHARED_DETECTION_SCHEMA_PROPERTIES = {
   detectedCharacters: {
     type: Type.ARRAY,
-    description: "Tên riêng của người hoặc sinh vật được mô tả là nhân vật có hành động, vai trò hoặc lời thoại. Vật phẩm, phần thưởng, địa danh và cấp bậc thuộc detectedTerms.",
+    description: "Chỉ ghi tên riêng của nhân vật có hành động, vai trò hoặc lời thoại. KHÔNG đưa từ xưng hô thân tộc/gia đình/chức danh chung (cha, mẹ, bố, má, daddy, mommy, 爸爸, 妈妈, 爹地, 妈咪, anh, chị, em, chồng, vợ, sư phụ, tổng tài, tiểu thư, thiếu gia...) vào đây — đưa vào detectedHonorifics. Vật phẩm, phần thưởng, địa danh và cấp bậc thuộc detectedTerms.",
     items: {
       type: Type.OBJECT,
       properties: {
@@ -1136,7 +1136,7 @@ const SHARED_DETECTION_SCHEMA_PROPERTIES = {
   },
   detectedHonorifics: {
     type: Type.ARRAY,
-    description: "Danh sách từ xưng hô, thân tộc hoặc danh xưng ngôi 3 phát hiện trong câu",
+    description: "Danh sách từ xưng hô gia đình/thân tộc (cha, mẹ, bố, má, daddy, mommy, 爸爸, 妈妈, 爹地, 妈咪, ông, bà, anh, chị, chồng, vợ...), kính ngữ/chức danh chung (tiểu thư, thiếu gia, sư phụ, tổng tài...) hoặc danh xưng ngôi 3 phát hiện trong câu",
     items: {
       type: Type.OBJECT,
       properties: {
@@ -1339,8 +1339,8 @@ app.post("/api/translate", async (req, res) => {
 
     systemInstruction += `
 [TRÍCH XUẤT TỪ PHẦN ĐANG DỊCH ĐỂ DÙNG Ở LẦN SAU]
-- detectedCharacters: Chỉ ghi tên riêng của nhân vật có căn cứ trong phần đang dịch. Tên riêng của đan dược, vũ khí, pháp bảo, vật phẩm và phần thưởng phải nằm ở detectedTerms với kind=item. Ví dụ 林晚 là nhân vật, còn 大补丹 là vật phẩm. original là tên gốc, mapped là cách viết đã dùng, role là mô tả vai trò bằng tiếng Việt. Với người đã lưu, trả original đã biết kể cả khi nguồn dùng biệt danh. aliases là biệt danh được xác định là cùng nhân vật. thirdPerson chỉ lưu khi lời kể chỉ rõ đại từ đang nói đến nhân vật nào.
-- detectedHonorifics: Ghi cụm thân tộc (kinship), kính ngữ (honorific) hoặc danh xưng ngôi ba (third_person) kèm cách dịch trong đoạn. Không ghi 他, 她, 他们 hay đại từ trần trụi vào bảng danh xưng.
+- detectedCharacters: Chỉ ghi TÊN RIÊNG của nhân vật có căn cứ trong phần đang dịch. TUYỆT ĐỐI KHÔNG đưa các từ xưng hô gia đình, thân tộc, gọi thân mật hay chức danh chung (như cha, mẹ, bố, má, ba, daddy, mommy, 爸爸, 妈妈, 爹, 娘, 爹地, 妈咪, ông, bà, anh, chị, em, chồng, vợ, sư phụ, tổng tài, thiếu gia, tiểu thư, bệ hạ, hệ thống...) vào detectedCharacters — các từ đó thuộc detectedHonorifics. Tên riêng của đan dược, vũ khí, pháp bảo, vật phẩm và phần thưởng phải nằm ở detectedTerms với kind=item. Ví dụ 林晚 là nhân vật, 爹地/爸爸/妈妈 là danh xưng (detectedHonorifics), còn 大补丹 là vật phẩm. original là tên gốc, mapped là cách viết đã dùng, role là mô tả vai trò bằng tiếng Việt. Với người đã lưu, trả original đã biết kể cả khi nguồn dùng biệt danh. aliases là biệt danh được xác định là cùng nhân vật. thirdPerson chỉ lưu khi lời kể chỉ rõ đại từ đang nói đến nhân vật nào.
+- detectedHonorifics: Ghi từ xưng hô gia đình/thân tộc (kinship: 爸爸, 妈妈, 爹地, 妈咪, cha, mẹ, daddy, mommy, ông, bà, chồng, vợ...), kính ngữ/chức danh chung (honorific: 小姐, 少爷, 师父, 总裁...) hoặc danh xưng ngôi ba (third_person) kèm cách dịch trong đoạn. Không ghi 他, 她, 他们 hay đại từ trần trụi vào bảng danh xưng.
 - detectedTerms: Ghi tên trường (school), địa danh (place), địa điểm/sự kiện có tên riêng (scene), tổ chức (organization), khái niệm của hệ thống hoặc cấp bậc (system), vật phẩm/phần thưởng (item) hoặc thuật ngữ riêng (other). original phải có trong đoạn gốc, mapped là cách dịch thực sự đã dùng. Ưu tiên mục mới hoặc chưa chốt. Bỏ từ phổ thông, tên người, slang và cả câu văn.
 - detectedRelationships: Chỉ ghi khi xác định được hai nhân vật có tên và chiều lời thoại. Dùng tên gốc cho personA và personB, ghi cách mỗi bên tự xưng và gọi đối phương theo mẫu “tôi - cậu”. Nếu chưa quan sát chiều ngược lại thì bỏ bToA. Không đoán từ một lời gọi đơn lẻ hoặc một đoạn tóm tắt cốt truyện.`;
 

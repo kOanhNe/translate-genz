@@ -1,6 +1,7 @@
 import {
   deduplicateRelationships,
   getCanonicalPairKey,
+  inferHonorificType,
   isBarePronoun,
   isKinshipOrHonorificTerm,
   memoryKey,
@@ -93,6 +94,47 @@ export function moveCharacterToStoryTerm(story: Story, person: CharacterName, ki
   };
 }
 
+export function moveCharacterToHonorific(
+  story: Story,
+  person: CharacterName,
+  type: HonorificTerm["type"] = inferHonorificType(person.original, person.mapped)
+): Story {
+  if (!story.characters.includes(person)) return story;
+  const original = person.original.trim();
+  const mapped = (person.mapped || person.original).trim();
+  const honorifics = story.honorificTerms || [];
+  const existing = honorifics.find((term) => memoryKey(term.original) === memoryKey(original));
+  const nextTerm: HonorificTerm = existing
+    ? { ...existing, mapped: mapped || existing.mapped, type, note: person.note || existing.note, source: "manual" }
+    : { original, mapped, type, note: person.note || undefined, source: "manual" };
+  return {
+    ...replaceStoryCharacters(story, story.characters.filter((entry) => entry !== person)),
+    honorificTerms: existing
+      ? honorifics.map((entry) => entry === existing ? nextTerm : entry)
+      : [...honorifics, nextTerm]
+  };
+}
+
+function separateHonorifics(people: CharacterName[], honorificTerms: HonorificTerm[]) {
+  const moved = people.filter((person) => person && memoryKey(person.original) &&
+    (isKinshipOrHonorificTerm(person.original) || isKinshipOrHonorificTerm(person.mapped)));
+  if (!moved.length) return { people, honorificTerms };
+  const excluded = new Set(moved);
+  const converted: HonorificTerm[] = moved
+    .filter((person) => !isBarePronoun(person.original) && memoryKey(person.mapped || person.original))
+    .map((person) => ({
+      original: person.original.trim(),
+      mapped: (person.mapped || person.original).trim(),
+      type: inferHonorificType(person.original, person.mapped),
+      note: person.note || undefined,
+      source: person.source === "manual" ? "manual" : "auto"
+    }));
+  return {
+    people: people.filter((person) => !excluded.has(person)),
+    honorificTerms: mergeDetectedHonorifics(honorificTerms, converted)
+  };
+}
+
 function separateItems(people: CharacterName[], glossary: StoryTerm[]) {
   const terms = new Set(glossary.filter((term) => term.kind !== "other" || term.source === "manual").map((term) => memoryKey(term.original)));
   const items = people.filter((person) => person && memoryKey(person.original) && !isConfirmedCharacter(person) &&
@@ -107,8 +149,14 @@ function separateItems(people: CharacterName[], glossary: StoryTerm[]) {
 }
 
 export function separateStoryItems(story: Story): Story {
-  const { people, glossary } = separateItems(story.characters, story.glossary || []);
-  return people === story.characters ? story : { ...replaceStoryCharacters(story, people), glossary };
+  const byHonorific = separateHonorifics(story.characters, story.honorificTerms || []);
+  const byItem = separateItems(byHonorific.people, story.glossary || []);
+  if (byItem.people === story.characters) return story;
+  return {
+    ...replaceStoryCharacters(story, byItem.people),
+    honorificTerms: byHonorific.honorificTerms ?? story.honorificTerms,
+    glossary: byItem.glossary
+  };
 }
 
 export interface DetectedTranslationMemory {
@@ -173,11 +221,15 @@ function cleanDetection(
 
   for (const item of Array.isArray(result.detectedCharacters) ? result.detectedCharacters : []) {
     if (!memoryKey(item?.original) || isBarePronoun(item.original)) continue;
-    if (isKinshipOrHonorificTerm(item.original)) {
-      recordHonorific(item);
+    if (isKinshipOrHonorificTerm(item.original) || isKinshipOrHonorificTerm(item.mapped)) {
+      recordHonorific({
+        original: item.original,
+        mapped: item.mapped,
+        type: inferHonorificType(item.original, item.mapped)
+      });
       continue;
     }
-    if (isBarePronoun(item.mapped) || isKinshipOrHonorificTerm(item.mapped)) continue;
+    if (isBarePronoun(item.mapped)) continue;
     const known = resolveCharacter(knownCharacters, item.original);
     if (!known || !isConfirmedCharacter(known)) {
       if (termKeys.has(memoryKey(item.original))) continue;
@@ -244,9 +296,11 @@ function cleanDetection(
 
 export function createTranslationMemory(saved: TranslationMemory) {
   const savedPeople = saved.characterNames.filter((person) => memoryKey(person?.original));
-  const separated = separateItems(savedPeople, mergeStoryTerms([], saved.glossary || []));
+  const initialHonorifics = saved.honorificTerms.filter((term) => memoryKey(term?.original) && !isBarePronoun(term.original));
+  const byHonorific = separateHonorifics(savedPeople, initialHonorifics);
+  const separated = separateItems(byHonorific.people, mergeStoryTerms([], saved.glossary || []));
   let characters = separated.people;
-  let honorifics = saved.honorificTerms.filter((term) => memoryKey(term?.original) && !isBarePronoun(term.original));
+  let honorifics = byHonorific.honorificTerms ?? initialHonorifics;
   let relationships = reconcileRelationships(saved.characterRelationships, savedPeople, characters);
   let glossary = separated.glossary;
   let recentCharacters = (saved.recentCharacters || []).filter((name) => memoryKey(name)).slice(0, 6);
@@ -278,7 +332,8 @@ export function createTranslationMemory(saved: TranslationMemory) {
     },
     prompt(segment?: string, surrounding = "") {
       const names = characters.filter((character) => memoryKey(character?.original) && memoryKey(character?.mapped) &&
-        !isBarePronoun(character.original) && !isKinshipOrHonorificTerm(character.original));
+        !isBarePronoun(character.original) && !isKinshipOrHonorificTerm(character.original) &&
+        !isBarePronoun(character.mapped) && !isKinshipOrHonorificTerm(character.mapped));
       const source = segment === undefined ? undefined : memoryKey(`${segment}\n${surrounding}`);
       const recent = new Set(recentCharacters.map(memoryKey));
       const selectedNames = names.length <= 12 || source === undefined ? names : names.filter((character) =>

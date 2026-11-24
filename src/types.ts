@@ -223,36 +223,152 @@ export interface CharacterName {
 }
 
 // Danh sách từ xưng hô, thân tộc, kính ngữ hoặc danh xưng ngôi thứ 3 (không phải tên riêng nhân vật)
-export const KINSHIP_HONORIFIC_KEYWORDS = new Set([
-  // Tiếng Việt
-  "chú", "thím", "bác", "cô", "dì", "cậu", "mợ", "dượng",
-  "tiểu thư", "thiếu gia", "lão gia", "phu nhân", "tiên sinh",
+export const KINSHIP_FAMILY_KEYWORDS = new Set([
+  // Tiếng Việt — Gia đình & Thân tộc
+  "cha", "mẹ", "bố", "ba", "má", "tía", "u", "bầm",
+  "cha mẹ", "bố mẹ", "ba mẹ", "ba má", "phụ thân", "mẫu thân", "phụ mẫu",
+  "phụ hoàng", "mẫu hậu", "phụ vương", "mẫu phi",
+  "mẹ kế", "cha dượng", "bố dượng", "mẹ nuôi", "cha nuôi", "bố nuôi",
+  "mẹ ruột", "cha ruột", "bố ruột", "mẹ đẻ", "cha đẻ", "bố đẻ",
+  "mẹ chồng", "bố chồng", "cha chồng", "mẹ vợ", "bố vợ", "cha vợ",
+  "a cha", "a mẹ", "a ba", "a ma", "a đa", "a nương", "a mã", "ngạch nương",
+  "ông", "bà", "ông bà", "ông nội", "bà nội", "ông ngoại", "bà ngoại", "ông cố", "bà cố",
+  "tổ phụ", "tổ mẫu", "ngoại tổ phụ", "ngoại tổ mẫu", "cụ ông", "cụ bà",
+  "chú", "thím", "bác", "bác trai", "bác gái", "cô", "dì", "cậu", "mợ", "dượng",
+  "chú thím", "cô chú", "ông chú", "bà thím",
   "thúc thúc", "thẩm thẩm", "đại bá", "nhị thúc", "tam thúc", "tứ thúc",
-  "huynh", "đệ", "tỷ", "muội", "cô nương", "công tử",
-  "nha hoàn", "quản gia", "ông chủ", "bà chủ", "tài xế", "bác tài",
-  "sư phụ", "đồ đệ", "sư huynh", "sư đệ", "sư tỷ", "sư muội",
-  "đại ca", "nhị ca", "tam ca", "muội muội", "tỷ tỷ", "ca ca",
+  "bá phụ", "bá mẫu", "thúc phụ", "thúc mẫu", "cô mẫu", "cữu cữu", "cữu mẫu", "di nương",
+  "huynh", "đệ", "tỷ", "muội", "huynh trưởng", "huynh đệ", "tỷ muội",
+  "anh trai", "chị gái", "em trai", "em gái", "anh cả", "chị cả", "em út", "anh em", "chị em",
+  "đại ca", "nhị ca", "tam ca", "muội muội", "tỷ tỷ", "ca ca", "đệ đệ",
+  "a huynh", "a tỷ", "a đệ", "a muội", "a ca",
   "biểu ca", "biểu muội", "biểu tỷ", "biểu đệ", "anh họ", "chị họ", "em họ",
-  "chị dâu", "anh rể", "em dâu", "em rể",
-  "mẹ chồng", "bố chồng", "mẹ vợ", "bố vợ", "ông nội", "bà nội", "ông ngoại", "bà ngoại",
-  "thái thái", "lão thái thái", "lão phu nhân",
-  "vương gia", "vương phi", "thế tử", "quận chúa", "công chúa", "hoàng tử", "hoàng hậu", "hoàng thượng",
-  "chú thím", "cô chú", "ông chú", "bà thím", "tiểu tử", "nha đầu", "tiểu quỷ",
-  "tiểu từ tường", "tiểu từ tính", "tiểu thư tính", "giống cái nhỏ", "bé giống cái", "giống cái", "giống đực", "thư tính", "hùng tính", "thư thú", "hùng thú",
+  "chị dâu", "anh rể", "em dâu", "em rể", "đại tẩu", "nhị tẩu", "tẩu tử", "tẩu tẩu", "tỷ phu", "muội phu",
+  "chồng", "vợ", "vợ chồng", "ông xã", "bà xã", "phu quân", "nương tử", "tướng công", "lão công", "lão bà",
+  "bạn lữ", "thú phu", "thê chủ", "phu lang", "cô gia",
+  "con trai", "con gái", "con rể", "con dâu", "cháu trai", "cháu gái",
+  "cục cưng", "bảo bối", "bé yêu", "em yêu", "anh yêu",
 
-  // Tiếng Trung
-  "叔叔", "婶婶", "伯伯", "大伯", "二叔", "三叔", "姑姑", "舅舅", "舅妈", "姨", "姨妈",
-  "小姐", "少爷", "老爷", "夫人", "先生", "太太", "老太太", "老夫人",
-  "姑娘", "公子", "丫鬟", "管家", "老板", "老板娘",
-  "师傅", "师父", "徒弟", "师兄", "师弟", "师姐", "师妹",
-  "大哥", "二哥", "三哥", "弟弟", "妹妹", "姐姐", "哥哥",
+  // Tiếng Anh / Từ vay mượn thân tộc & gọi thân mật
+  "daddy", "mommy", "mummy", "dad", "mom", "mum", "papa", "mama",
+  "father", "mother", "parent", "parents", "stepfather", "stepmother", "stepdad", "stepmom",
+  "grandpa", "grandma", "grandfather", "grandmother", "granny", "nana",
+  "bro", "brother", "sis", "sister", "uncle", "aunt", "auntie", "cousin",
+  "husband", "wife", "hubby", "wifey", "spouse", "son", "daughter",
+  "honey", "darling", "baby", "babe", "sweetheart",
+
+  // Tiếng Trung (Giản thể & Phồn thể) — Gia đình & Thân tộc
+  "爸", "爸爸", "老爸", "亲爸", "親爸", "继父", "繼父", "养父", "養父", "干爹", "乾爹",
+  "妈", "妈妈", "媽", "媽媽", "老妈", "老媽", "亲妈", "親媽", "继母", "繼母", "养母", "養母", "干妈", "乾媽",
+  "爹", "爹爹", "爹地", "亲爹", "親爹", "娘", "娘亲", "娘親", "妈咪", "媽咪",
+  "父", "母", "父亲", "父親", "母亲", "母親", "父母", "爸妈", "爸媽", "爹娘",
+  "阿爸", "阿妈", "阿媽", "阿爹", "阿娘", "阿玛", "阿瑪", "额娘", "額娘",
+  "父皇", "母后", "父王", "母妃",
+  "爷爷", "爺爺", "奶奶", "外公", "外婆", "姥爷", "姥爺", "姥姥",
+  "祖父", "祖母", "外祖父", "外祖母", "太爷爷", "太爺爺", "太奶奶", "曾祖父", "曾祖母",
+  "公公", "婆婆", "岳父", "岳母", "公婆",
+  "叔叔", "婶婶", "嬸嬸", "婶娘", "嬸娘", "伯伯", "伯父", "伯母", "叔父", "叔母",
+  "大伯", "二叔", "三叔", "四叔", "姑姑", "姑妈", "姑媽", "姑父",
+  "舅舅", "舅妈", "舅媽", "姨", "姨妈", "姨媽", "姨母", "姨父", "阿姨",
+  "大爷", "大爺", "大娘", "大妈", "大媽",
+  "大哥", "二哥", "三哥", "四哥", "大姐", "二姐", "三姐", "四姐", "小妹", "小弟",
+  "哥", "哥哥", "姐", "姐姐", "弟", "弟弟", "妹", "妹妹", "兄长", "兄長", "兄弟", "姐妹", "姊妹",
+  "阿兄", "阿姐", "阿姊", "阿妹", "阿弟", "阿哥", "阿叔", "阿婶", "阿嬸",
   "表哥", "表姐", "表弟", "表妹", "堂哥", "堂姐", "堂弟", "堂妹",
-  "王爷", "王妃", "世子", "郡主", "公主", "皇子", "皇后", "皇上", "司机",
-  "小子", "丫头", "小雌性", "雌性", "雄性", "雌兽", "雄兽", "雄崽", "雌崽"
+  "大嫂", "二嫂", "嫂子", "嫂嫂", "姐夫", "妹夫", "弟妹", "弟媳", "姑爷", "姑爺",
+  "老公", "老婆", "夫君", "娘子", "相公", "媳妇", "媳婦", "妻子", "丈夫", "伴侣", "伴侶", "兽夫", "獸夫", "雌主",
+  "儿子", "兒子", "女儿", "女兒", "闺女", "閨女", "女婿", "儿媳", "兒媳", "孩子", "崽崽", "幼崽",
+  "宝贝", "寶貝", "宝宝", "寶寶", "乖乖", "亲爱的", "親愛的"
 ]);
 
+export const KINSHIP_HONORIFIC_KEYWORDS = new Set([
+  ...KINSHIP_FAMILY_KEYWORDS,
+
+  // Tiếng Việt — Kính ngữ, Chức danh, Vai vế chung
+  "tiểu thư", "thiếu gia", "lão gia", "phu nhân", "tiên sinh",
+  "cô nương", "công tử", "nha hoàn", "quản gia", "ông chủ", "bà chủ", "tài xế", "bác tài",
+  "sư phụ", "sư tôn", "sư tổ", "sư bá", "sư thúc", "sư nương", "đồ đệ",
+  "sư huynh", "sư đệ", "sư tỷ", "sư muội", "đại sư huynh", "đại sư tỷ", "nhị sư huynh", "nhị sư tỷ", "tiểu sư đệ", "tiểu sư muội",
+  "thái thái", "lão thái thái", "lão phu nhân", "lão gia tử", "lão thái gia", "lão tổ", "lão tổ tông",
+  "vương gia", "vương phi", "thế tử", "thế tử phi", "quận chúa", "huyện chúa", "công chúa", "trưởng công chúa", "phò mã",
+  "hoàng tử", "thái tử", "thái tử phi", "hoàng hậu", "thái hậu", "hoàng thái hậu", "hoàng thượng",
+  "hoàng huynh", "hoàng tỷ", "hoàng đệ", "hoàng muội", "hoàng thúc",
+  "nương nương", "quý phi", "hiền phi", "thục phi", "đức phi", "hoàng quý phi", "phi tần", "tần phi",
+  "hầu gia", "quận vương", "thân vương", "tướng quân", "đại tướng quân", "thừa tướng", "tể tướng", "quốc sư", "thái sư", "thái phó",
+  "đại nhân", "điện hạ", "bệ hạ", "chủ nhân", "chủ tử", "chủ công", "chủ thượng", "thiếu chủ",
+  "tông chủ", "chưởng môn", "môn chủ", "giáo chủ", "cốc chủ", "cung chủ", "thành chủ", "trang chủ", "lâu chủ", "các chủ", "điện chủ",
+  "trưởng lão", "đại trưởng lão", "hộ pháp", "tôn thượng", "tiên tôn", "ma tôn", "đế tôn", "thần tôn", "thượng thần", "chân quân", "ma quân", "yêu vương", "yêu hoàng",
+  "thầy", "thầy giáo", "cô giáo", "hiệu trưởng", "giáo sư", "tiền bối", "hậu bối", "đàn anh", "đàn chị", "đàn em",
+  "lớp trưởng", "bạn học", "bạn cùng bàn", "bạn cùng phòng",
+  "sếp", "tổng tài", "giám đốc", "chủ tịch", "trợ lý", "thư ký",
+  "bác sĩ", "y tá", "đại phu", "ngự y", "thái y", "lang trung", "vu y", "tế tư", "đại tế tư", "tộc trưởng", "thủ lĩnh",
+  "cảnh sát", "luật sư", "bảo mẫu", "vú nuôi", "ma ma", "công công", "thái giám",
+  "thị vệ", "ám vệ", "hộ vệ", "cung nữ", "thị nữ", "tỳ nữ", "nô tài", "nô tỳ", "tiểu nhị", "chưởng quỹ",
+  "đại lão", "lão đại", "lão nhị", "lão tam", "lão tứ", "đại thúc", "soái ca", "mỹ nữ",
+  "tiểu tử", "nha đầu", "tiểu quỷ", "nhóc con", "bé con", "hệ thống", "ký chủ", "túc chủ",
+  "tiểu từ tường", "tiểu từ tính", "tiểu thư tính", "giống cái nhỏ", "bé giống cái", "giống cái", "giống đực", "thư tính", "hùng tính", "thư thú", "hùng thú",
+
+  // Tiếng Anh — Honorifics & Generic Titles
+  "boss", "sir", "madam", "ma'am", "miss", "mister", "mr", "mrs", "ms",
+  "master", "mistress", "teacher", "professor", "doctor", "doc", "nurse",
+  "officer", "captain", "chief", "king", "queen", "prince", "princess",
+  "lord", "lady", "duke", "duchess", "system", "host",
+
+  // Tiếng Trung (Giản thể & Phồn thể) — Kính ngữ, Chức danh, Vai vế chung
+  "小姐", "少爷", "少爺", "老爷", "老爺", "夫人", "先生", "太太", "老太太", "老夫人",
+  "老爷子", "老爺子", "老太爷", "老太爺", "老祖", "老祖宗", "老头", "老頭", "老头子", "老頭子", "老太婆",
+  "姑娘", "公子", "丫鬟", "丫环", "丫環", "管家", "总管", "總管", "管事", "老板", "老闆", "老板娘", "老闆娘",
+  "师傅", "師傅", "师父", "師父", "师尊", "師尊", "师叔", "師叔", "师伯", "師伯", "师祖", "師祖", "师娘", "師娘",
+  "徒弟", "师兄", "師兄", "师弟", "師弟", "师姐", "師姐", "师妹", "師妹",
+  "大师兄", "大師兄", "大师姐", "大師姐", "二师兄", "二師兄", "二师姐", "二師姐", "小师妹", "小師妹", "小师弟", "小師弟",
+  "老师", "老師", "校长", "校長", "教授", "学长", "學長", "学姐", "學姐", "学弟", "學弟", "学妹", "學妹",
+  "前辈", "前輩", "后辈", "後輩", "同学", "同學", "同桌", "室友", "班长", "班長",
+  "医生", "醫生", "大夫", "护士", "護士", "太医", "太醫", "御医", "御醫", "巫医", "巫醫",
+  "祭司", "大祭司", "族长", "族長", "首领", "首領", "酋长", "酋長",
+  "总裁", "總裁", "经理", "經理", "主任", "部长", "部長", "董事长", "董事長", "助理", "秘书", "秘書", "司机", "司機", "保镖", "保鏢",
+  "保姆", "奶娘", "乳娘", "嬷嬷", "嬤嬤", "侍卫", "侍衛", "暗卫", "暗衛", "护卫", "護衛",
+  "宫女", "宮女", "侍女", "婢女", "奴婢", "奴才", "小厮", "小廝", "掌柜", "掌櫃", "小二", "店小二", "伙计", "夥計",
+  "王爷", "王爺", "王妃", "世子", "世子妃", "郡主", "公主", "长公主", "長公主", "驸马", "駙馬",
+  "皇子", "太子", "太子妃", "皇后", "太后", "皇太后", "皇上", "娘娘", "贵妃", "貴妃", "皇贵妃", "皇貴妃", "嫔妃", "嬪妃",
+  "皇兄", "皇姐", "皇弟", "皇妹", "皇叔",
+  "大人", "殿下", "陛下", "主子", "主人", "主上", "主公", "少主",
+  "宗主", "掌门", "掌門", "门主", "門主", "教主", "谷主", "宫主", "宮主", "城主", "庄主", "莊主", "阁主", "閣主", "楼主", "樓主",
+  "长老", "長老", "大长老", "大長老", "护法", "護法", "尊上", "仙尊", "魔尊", "帝尊", "神尊", "上神", "真君", "魔君", "妖王", "妖皇",
+  "将军", "將軍", "大将军", "大將軍", "丞相", "宰相", "尚书", "尚書", "太傅", "太师", "太師", "国师", "國師", "侯爷", "侯爺", "国公", "國公",
+  "系统", "系統", "宿主", "大佬", "老大", "老二", "老三", "老四", "老五", "老六", "老七", "老八", "老九", "老十",
+  "大叔", "帅哥", "帥哥", "美女", "小哥", "小姐姐", "小哥哥", "小姑娘", "小伙子", "小夥子", "小家伙", "小傢伙", "小鬼", "小屁孩",
+  "小子", "丫头", "丫頭", "小丫头", "小丫頭", "小崽子", "小雌性", "雌性", "雄性", "雌兽", "雄兽", "雄崽", "雌崽"
+]);
+
+const POSSESSIVE_OR_VOCATIVE_KINSHIP_VI = /^(?:cha|mẹ|bố|ba|má|tía|ông|bà|anh|chị|em|chồng|vợ|daddy|mommy|mummy|dad|mom|papa|mama)\s+(?:ơi|à|ạ|nhé|nha|tôi|ta|anh|em|cô|cậu|nàng|chàng|hắn|nó|mình|con|của\s+\p{L}+)$/iu;
+const POSSESSIVE_KINSHIP_ZH = /^[我你您他她它咱俺](?:们|們|家)?(?:的)?(?:爸|爸爸|妈|妈妈|媽|媽媽|爹|爹地|爹爹|娘|娘亲|娘親|妈咪|媽咪|哥|哥哥|姐|姐姐|弟|弟弟|妹|妹妹|爷|爷爷|爺爺|奶|奶奶|公公|婆婆|老公|老婆|夫君|娘子|相公|师父|师傅|師父|師傅|老师|老師|老板|老闆|主子|主人|儿子|兒子|女儿|女兒)$/u;
+const POSSESSIVE_KINSHIP_EN = /^(?:my|your|his|her|our|their)\s+(?:dad|daddy|mom|mommy|mummy|mum|papa|mama|father|mother|parents|brother|sister|husband|wife|boss|master|teacher|doctor)$/iu;
+
+function cleanKinshipCandidate(term: string): string {
+  return memoryKey(term).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+}
+
 export function isKinshipOrHonorificTerm(term: string): boolean {
-  return KINSHIP_HONORIFIC_KEYWORDS.has(memoryKey(term));
+  const cleaned = cleanKinshipCandidate(term);
+  if (!cleaned) return false;
+  return KINSHIP_HONORIFIC_KEYWORDS.has(cleaned) ||
+    POSSESSIVE_OR_VOCATIVE_KINSHIP_VI.test(cleaned) ||
+    POSSESSIVE_KINSHIP_ZH.test(cleaned) ||
+    POSSESSIVE_KINSHIP_EN.test(cleaned);
+}
+
+export function inferHonorificType(original: string, mapped?: string): "kinship" | "honorific" {
+  for (const value of [original, mapped || ""]) {
+    const cleaned = cleanKinshipCandidate(value);
+    if (!cleaned) continue;
+    if (KINSHIP_FAMILY_KEYWORDS.has(cleaned) ||
+        POSSESSIVE_OR_VOCATIVE_KINSHIP_VI.test(cleaned) ||
+        POSSESSIVE_KINSHIP_ZH.test(cleaned) ||
+        POSSESSIVE_KINSHIP_EN.test(cleaned)) {
+      return "kinship";
+    }
+  }
+  return "honorific";
 }
 
 export function memoryKey(value: string | undefined): string {

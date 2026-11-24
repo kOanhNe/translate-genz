@@ -7,7 +7,9 @@ import {
   CharacterName,
   HonorificTerm,
   CharacterRelationship,
+  memoryKey,
 } from "../../types";
+import { stripPunctuationAndSpaces, stripVietnameseDiacritics } from "../../characterDuplicateDetection";
 
 export interface UnifiedCharacterTableProps {
   characterNames: CharacterName[];
@@ -117,36 +119,54 @@ export const UnifiedCharacterTable: React.FC<UnifiedCharacterTableProps> = ({
       r.relationships = relMap.get(r.original.toLowerCase()) || [];
     });
 
-    // 4. Phát hiện trùng lặp
+    // 4. Phát hiện trùng lặp (chuẩn hóa NFKC, bỏ dấu câu/khoảng trắng, đối chiếu biệt danh & bỏ dấu tiếng Việt)
     const byOriginal = new Map<string, UnifiedRow[]>();
     const byMapped = new Map<string, UnifiedRow[]>();
+    const addToGroup = (map: Map<string, UnifiedRow[]>, key: string, row: UnifiedRow) => {
+      if (!key) return;
+      let group = map.get(key);
+      if (!group) {
+        group = [];
+        map.set(key, group);
+      }
+      if (!group.includes(row)) group.push(row);
+    };
+
     list.forEach((r) => {
-      const oKey = r.original.toLowerCase();
-      const mKey = r.mapped.toLowerCase();
-      if (!byOriginal.has(oKey)) byOriginal.set(oKey, []);
-      if (!byMapped.has(mKey)) byMapped.set(mKey, []);
-      byOriginal.get(oKey)!.push(r);
-      byMapped.get(mKey)!.push(r);
+      const oKey = stripPunctuationAndSpaces(r.original) || memoryKey(r.original);
+      const mKey = stripVietnameseDiacritics(r.mapped);
+      addToGroup(byOriginal, oKey, r);
+      addToGroup(byMapped, mKey, r);
+      if (r.kind === "character") {
+        const charRef = r.rawRef as CharacterName;
+        (charRef.aliases || []).forEach((alias) => {
+          const aliasKey = stripPunctuationAndSpaces(alias) || memoryKey(alias);
+          addToGroup(byOriginal, aliasKey, r);
+        });
+      }
     });
 
-    // Trùng tên gốc
+    // Trùng tên gốc hoặc biệt danh
     byOriginal.forEach((group) => {
       if (group.length > 1) {
         const kinds = new Set(group.map((r) => r.kind));
         const severity: "cross_kind" | "same_kind" =
           kinds.size > 1 ? "cross_kind" : "same_kind";
         group.forEach((r) => {
-          r.duplicateIds = group.filter((x) => x.id !== r.id).map((x) => x.id);
-          r.duplicateSeverity = severity;
+          const others = group.filter((x) => x.id !== r.id).map((x) => x.id);
+          r.duplicateIds = [...new Set([...r.duplicateIds, ...others])];
+          if (r.duplicateSeverity !== "cross_kind") {
+            r.duplicateSeverity = severity;
+          }
         });
       }
     });
 
-    // Trùng tên dịch (khác gốc) — cảnh báo nhẹ
+    // Trùng tên dịch (kể cả khi bỏ dấu tiếng Việt, khác tên gốc) — cảnh báo nhẹ
     byMapped.forEach((group) => {
       if (group.length > 1) {
         const distinctOriginals = new Set(
-          group.map((r) => r.original.toLowerCase())
+          group.map((r) => stripPunctuationAndSpaces(r.original) || memoryKey(r.original))
         );
         if (distinctOriginals.size > 1) {
           group.forEach((r) => {

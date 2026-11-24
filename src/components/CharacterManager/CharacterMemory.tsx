@@ -41,7 +41,7 @@ import { RelationshipMatrix } from "./RelationshipMatrix";
 import { UnifiedCharacterTable } from "./UnifiedCharacterTable";
 import { getStoriesBackup, normalizeStoryData, saveStoriesBackup } from "../../services/storage";
 import { StoryMemorySheet, type MemorySheet } from "./StoryMemorySheet";
-import { mergeStoryCharacterPairs, moveCharacterToStoryTerm, type CharacterMerge, type DetectedTranslationMemory } from "../../translationMemory";
+import { mergeStoryCharacterPairs, moveCharacterToHonorific, moveCharacterToStoryTerm, type CharacterMerge, type DetectedTranslationMemory } from "../../translationMemory";
 
 type CharacterRecords = Pick<Story, "characters" | "characterRelationships" | "recentCharacters">;
 
@@ -506,6 +506,8 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
         setPeople={setCharacterNames}
         onMovePersonToTerm={(person, kind) => setStories((current) => current.map((story) =>
           story.id === activeStoryId ? moveCharacterToStoryTerm(story, person, kind) : story))}
+        onMovePersonToHonorific={(person) => setStories((current) => current.map((story) =>
+          story.id === activeStoryId ? moveCharacterToHonorific(story, person) : story))}
         setRelationships={setCharacterRelationships || ((action) => handleSaveRelationships(
           typeof action === "function" ? action(storyRelationships) : action
         ))}

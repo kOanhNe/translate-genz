@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { BookOpen, ChevronLeft, ChevronRight, Merge, Pencil, Plus, Search, Settings2, Trash2, Undo2, X } from "lucide-react";
-import { CharacterMergeSuggestions } from "../CharacterMergeSuggestions";
+import { CharacterMergeSuggestions, detectMergeSuggestions } from "../CharacterMergeSuggestions";
 import type { CharacterMerge } from "../../translationMemory";
 import {
   getCanonicalPairKey, isBarePronoun, isKinshipOrHonorificTerm, memoryKey, normalizeAliases,
@@ -65,6 +65,7 @@ interface Props {
   setRelationships: ArraySetter<CharacterRelationship>;
   setGlossary: ArraySetter<StoryTerm>;
   onMovePersonToTerm: (person: CharacterName, kind: StoryTerm["kind"]) => void;
+  onMovePersonToHonorific: (person: CharacterName) => void;
   autoSave: boolean;
   setAutoSave: (value: boolean) => void;
   detectedCount: number;
@@ -78,7 +79,7 @@ interface Props {
 
 export function StoryMemorySheet({
   sheet, onSheetChange, onManageProfiles, stories, activeStoryId, setActiveStoryId, people, relationships, glossary, setPeople,
-  setRelationships, setGlossary, onMovePersonToTerm, autoSave, setAutoSave, detectedCount, onApplyDetected,
+  setRelationships, setGlossary, onMovePersonToTerm, onMovePersonToHonorific, autoSave, setAutoSave, detectedCount, onApplyDetected,
   detectedPeople, onSaveDetectedPerson, onMergeCharacters, onUndoMerge, originalInputRef
 }: Props) {
   const mergePanelId = useId();
@@ -92,6 +93,10 @@ export function StoryMemorySheet({
   const [moveKind, setMoveKind] = useState<StoryTerm["kind"] | null>(null);
   const [notice, setNotice] = useState("");
   const columns: readonly string[] = SHEETS[sheet].columns;
+  const duplicateCount = useMemo(
+    () => (sheet === "people" ? detectMergeSuggestions(people).length : 0),
+    [sheet, people]
+  );
 
   const rows = useMemo<Row[]>(() => {
     if (sheet === "people") {
@@ -172,8 +177,8 @@ export function StoryMemorySheet({
     if (sheet === "people") {
       const previous = originalRow?.person;
       const aliases = normalizeAliases([...fifth.split(/[,，、]/), ...(previous && previous.original !== first ? [previous.original] : [])], first);
-      if ([first, ...aliases].some((value) => isBarePronoun(value) || isKinshipOrHonorificTerm(value))) {
-        setDraftError("Dùng tên riêng cho cột RAW. Đại từ thuộc cột Ngôi ba.");
+      if ([first, second, ...aliases].some((value) => isBarePronoun(value) || isKinshipOrHonorificTerm(value))) {
+        setDraftError("Từ xưng hô/thân tộc (cha, mẹ, daddy...) hoặc đại từ không lưu ở bảng Nhân vật.");
         return;
       }
       const savedNames = new Set(previous ? [previous.original, ...(previous.aliases || [])].map(memoryKey) : []);
@@ -324,7 +329,7 @@ export function StoryMemorySheet({
             }}><Undo2 size={15} /> Hoàn tác gộp</button>}
             <button type="button" className="sheet-button" disabled={Boolean(draft)} aria-expanded={showMerge}
               aria-controls={mergePanelId} onClick={() => setShowMerge((open) => !open)}>
-              <Merge size={15} /> Gộp tên trùng
+              <Merge size={15} /> Gộp tên trùng{duplicateCount > 0 ? ` (${duplicateCount})` : ""}
             </button>
           </>}
           <button type="button" className="primary-button" disabled={Boolean(draft)} onClick={() => startDraft()}><Plus size={15} /> Thêm dòng</button>
@@ -390,10 +395,21 @@ export function StoryMemorySheet({
             {draft.cells.map((value, index) => <label key={columns[index]}>{columns[index]}{editCell(value, index)}</label>)}
             {draftError && <p role="alert" className="profile-storage-error sheet-entry-wide">{draftError}</p>}
             <div className="sheet-entry-actions sheet-entry-wide">
-              {draft.row?.person && <button type="button" className="sheet-button" onClick={() => {
-                const original = memoryKey(draft.row?.person?.original);
-                setMoveKind(glossary.find((term) => memoryKey(term.original) === original)?.kind || "item");
-              }}>Chuyển sang thuật ngữ</button>}
+              {draft.row?.person && (
+                <div className="profile-actions">
+                  <button type="button" className="sheet-button" onClick={() => {
+                    const original = memoryKey(draft.row?.person?.original);
+                    setMoveKind(glossary.find((term) => memoryKey(term.original) === original)?.kind || "item");
+                  }}>Chuyển sang thuật ngữ</button>
+                  <button type="button" className="sheet-button" onClick={() => {
+                    const person = draft.row?.person;
+                    if (!person) return;
+                    onMovePersonToHonorific(person);
+                    setDraft(null);
+                    setNotice(`Đã chuyển “${person.mapped}” sang Bảng Xưng Hô / Danh xưng.`);
+                  }}>Chuyển sang xưng hô</button>
+                </div>
+              )}
               <div className="profile-actions">
                 <button type="button" className="sheet-button" onClick={() => setDraft(null)}>Hủy</button>
                 <button type="button" className="primary-button" onClick={saveDraft}>Lưu dòng</button>

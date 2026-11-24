@@ -1,130 +1,25 @@
 import { useId, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Merge } from "lucide-react";
-import { type CharacterName, memoryKey } from "../types";
+import { type CharacterName } from "../types";
 import type { CharacterMerge } from "../translationMemory";
+import {
+  detectMergeSuggestions,
+  isSafeExactDuplicatePair,
+  suggestedMerge,
+  type CharacterMergeSuggestion,
+  type DuplicateCategory
+} from "../characterDuplicateDetection";
 
-export interface CharacterMergeSuggestion {
-  charA: CharacterName;
-  charB: CharacterName;
-  reason: string;
-  matchScore: number;
-}
+export { detectMergeSuggestions, type CharacterMergeSuggestion };
 
-function stripPunctuationAndSpaces(s: string): string {
-  return (s || "").trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-}
-
-function levenshtein(a: string, b: string): number {
-  if (Math.abs(a.length - b.length) > 2) return 3;
-  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i++) {
-    let diagonal = row[0];
-    row[0] = i;
-    let minimum = i;
-    for (let j = 1; j <= b.length; j++) {
-      const above = row[j];
-      row[j] = Math.min(above + 1, row[j - 1] + 1, diagonal + Number(a[i - 1] !== b[j - 1]));
-      diagonal = above;
-      minimum = Math.min(minimum, row[j]);
-    }
-    if (minimum > 2) return 3;
-  }
-  return row[b.length];
-}
-
-export function detectMergeSuggestions(
-  characterNames: CharacterName[],
-  dismissed: ReadonlyMap<CharacterName, ReadonlySet<CharacterName>> = new Map()
-): CharacterMergeSuggestion[] {
-  const suggestions: CharacterMergeSuggestion[] = [];
-  const len = characterNames.length;
-  const indexed = characterNames.map((person) => ({
-    original: memoryKey(person.original),
-    mapped: memoryKey(person.mapped),
-    stripped: stripPunctuationAndSpaces(person.original),
-    aliases: new Set((person.aliases || []).map(memoryKey))
-  }));
-
-  for (let i = 0; i < len; i++) {
-    for (let j = i + 1; j < len; j++) {
-      const charA = characterNames[i];
-      const charB = characterNames[j];
-
-      if (!charA.original || !charB.original || dismissed.get(charA)?.has(charB) || dismissed.get(charB)?.has(charA)) continue;
-
-      const a = indexed[i];
-      const b = indexed[j];
-      const normOrigA = a.original;
-      const normOrigB = b.original;
-      const normMappedA = a.mapped;
-      const normMappedB = b.mapped;
-
-      let matched = false;
-      let reason = "";
-      let matchScore = 0;
-
-      if (normOrigA === normOrigB) {
-        matched = true;
-        reason = "Trùng tên gốc";
-        matchScore = 100;
-      }
-      // 2. Stripped punctuation/spaces match
-      else if (a.aliases.has(normOrigB) || b.aliases.has(normOrigA)) {
-        matched = true;
-        reason = "Tên gốc đã được lưu làm biệt danh của nhân vật kia";
-        matchScore = 98;
-      }
-      else if (a.stripped === b.stripped && a.stripped.length > 0) {
-        matched = true;
-        reason = "Tên gốc tương đồng khi bỏ dấu câu & khoảng trắng";
-        matchScore = 95;
-      }
-      // 3. Same mapped name but different original name
-      else if (normMappedA === normMappedB && normMappedA.length > 1 && normOrigA !== normOrigB) {
-        matched = true;
-        reason = `Trùng tên dịch ("${charA.mapped}") nhưng tên gốc viết khác nhau`;
-        matchScore = 90;
-      }
-      // 4. Fuzzy Levenshtein match or Substring containment
-      else {
-        const dist = levenshtein(normOrigA, normOrigB);
-        const minLen = Math.min(normOrigA.length, normOrigB.length);
-        const maxLen = Math.max(normOrigA.length, normOrigB.length);
-
-        if (maxLen >= 3 && dist === 1) {
-          matched = true;
-          reason = `Tên gốc chỉ khác nhau 1 ký tự (${charA.original} ↔ ${charB.original})`;
-          matchScore = 85;
-        } else if (maxLen >= 5 && dist === 2) {
-          matched = true;
-          reason = `Tên gốc khác nhau 2 ký tự (${charA.original} ↔ ${charB.original})`;
-          matchScore = 75;
-        } else if (minLen >= 2 && (normOrigA.includes(normOrigB) || normOrigB.includes(normOrigA))) {
-          matched = true;
-          reason = `Tên gốc chứa chuỗi của nhau (${charA.original} ⊂ ${charB.original})`;
-          matchScore = 80;
-        }
-      }
-
-      if (matched) {
-        suggestions.push({
-          charA,
-          charB,
-          reason,
-          matchScore,
-        });
-      }
-    }
-  }
-
-  return suggestions.sort((a, b) => b.matchScore - a.matchScore);
-}
-
-function suggestedMerge(pair: CharacterMergeSuggestion): CharacterMerge {
-  const lockedA = pair.charA.mappedManuallyEdited || pair.charA.source === "manual";
-  const lockedB = pair.charB.mappedManuallyEdited || pair.charB.source === "manual";
-  return lockedB && !lockedA ? { keep: pair.charB, remove: pair.charA } : { keep: pair.charA, remove: pair.charB };
-}
+const CATEGORY_LABELS: Record<DuplicateCategory, string> = {
+  exact: "Trùng tên gốc",
+  alias: "Trùng biệt danh",
+  mapped: "Trùng / gần tên dịch",
+  nickname: "Biệt danh / gọi tắt",
+  title: "Kèm chức danh",
+  similar: "Tên gần giống"
+};
 
 export function CharacterMergeSuggestions({
   characterNames,
@@ -147,7 +42,7 @@ export function CharacterMergeSuggestions({
     const pairs: CharacterMerge[] = [];
     const used = new Set<CharacterName>();
     for (const match of suggestions) {
-      if (memoryKey(match.charA.original) !== memoryKey(match.charB.original) ||
+      if (!isSafeExactDuplicatePair(match) ||
           used.has(match.charA) || used.has(match.charB)) continue;
       used.add(match.charA);
       used.add(match.charB);
@@ -167,7 +62,7 @@ export function CharacterMergeSuggestions({
       <div className="sheet-merge-header">
         <div>
           <h3>Tên trùng hoặc tương tự</h3>
-          {pair && <p>Chỉ gộp khi hai dòng là cùng một nhân vật.</p>}
+          {pair && <p>Phát hiện {suggestions.length} cặp nghi trùng. Chỉ gộp khi hai dòng là cùng một nhân vật.</p>}
         </div>
         {exactPairs.length > 1 && (
           <button type="button" className="sheet-button" onClick={() => merge(exactPairs)}>
@@ -177,7 +72,9 @@ export function CharacterMergeSuggestions({
       </div>
       {pair && keep ? (
         <div className="sheet-merge-review">
-          <p className="sheet-merge-reason">{pair.reason}</p>
+          <p className="sheet-merge-reason">
+            <strong>{CATEGORY_LABELS[pair.category]}</strong> · {pair.reason}
+          </p>
           <fieldset className="sheet-merge-pair">
             <legend>Chọn dòng giữ lại</legend>
             {[pair.charA, pair.charB].map((person, index) => (
