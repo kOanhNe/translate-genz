@@ -116,15 +116,21 @@ function getGeminiSDK(): GoogleGenAI {
 
 const ENV_MODEL = process.env.GEMINI_MODEL?.trim();
 const ENV_REVIEW_MODEL = process.env.GEMINI_REVIEW_MODEL?.trim();
-const DEFAULT_GEMINI_MODEL = ENV_MODEL || "gemini-flash-lite-latest";
+const DEFAULT_GEMINI_MODEL = ENV_MODEL || "gemini-4-hydrogen";
 
 const BASE_FALLBACKS = [
-  "gemini-flash-lite-latest",
-  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
   "gemini-3.1-flash-lite"
 ];
 const FALLBACK_MODEL_SEQUENCE = (ENV_MODEL && !BASE_FALLBACKS.includes(ENV_MODEL) ? [ENV_MODEL, ...BASE_FALLBACKS] : BASE_FALLBACKS)
   .filter((m, idx, self) => Boolean(m) && self.indexOf(m) === idx);
+
+function normalizeModelParams<T extends { model?: string; config?: Record<string, any> }>(params: T): T {
+  const model = params.model || DEFAULT_GEMINI_MODEL;
+  if (!params.config || !model.startsWith("gemini-4-")) return { ...params, model };
+  const { temperature: _t, topP: _p, topK: _k, candidateCount: _c, ...restConfig } = params.config;
+  return { ...params, model, config: restConfig };
+}
 
 const modelCooldownUntil = new Map<string, number>();
 
@@ -190,7 +196,7 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
   while (true) {
     signal?.throwIfAborted();
     try {
-      const response = await ai.models.generateContent(params);
+      const response = await ai.models.generateContent(normalizeModelParams(params));
       if (params.model) modelCooldownUntil.delete(params.model);
       return response;
     } catch (error: any) {
@@ -909,7 +915,9 @@ function selectRelevantTrends(sampleText: string, style: StyleType, periodSettin
 
   const candidates = trendDictionary.filter(t => {
     if (t.status === "expired" || t.status === "deprecated") return false;
-    return (!periodSetting || t.periodSafe) && t.category !== "nien_dai" && (style === "genz_us" || /[À-ỹĐđ]/u.test(t.term));
+    if (t.category === "nien_dai") return false;
+    if (periodSetting && t.periodSafe === false) return false;
+    return true;
   });
 
   const isVietnameseInput = /[àáảãạâầấẩẫậăằắẳẵặnèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(textLower);
@@ -923,7 +931,8 @@ function selectRelevantTrends(sampleText: string, style: StyleType, periodSettin
     const mentioned = textLower.includes(item.term.toLowerCase());
     const matchesCue = Boolean(item.zhCue?.test(textLower));
     const matchesSituation = !item.zhCue && situationMatches.has(item.id);
-    const hasContext = mentioned || matchesCue || matchesSituation;
+    const matchesEmotion = !item.zhCue && emotionMatches.has(item.id);
+    const hasContext = mentioned || matchesCue || matchesSituation || matchesEmotion;
     if (mentioned) score += 10;
 
     if (item.englishMeaning && textLower.includes(item.englishMeaning.toLowerCase().slice(0, 15))) score += 5;
@@ -935,12 +944,13 @@ function selectRelevantTrends(sampleText: string, style: StyleType, periodSettin
     }
 
     if (matchesCue) score += 24;
-    if (matchesSituation) score += 12;
-    if (!item.zhCue && emotionMatches.has(item.id)) score += 5;
+    if (matchesSituation) score += 14;
+    if (matchesEmotion) score += 8;
+    if (periodSetting && item.periodSafe) score += 6;
 
     if (score > 0 && !item.avoidWhen?.some(a => textLower.includes(a.toLowerCase()))) {
-      const confidence = item.confidence || 0.8;
-      const freshness = item.freshnessScore || 0.8;
+      const confidence = item.confidence || 0.85;
+      const freshness = item.freshnessScore || 0.85;
       scored.push({ item, score: score * confidence * freshness, hasContext });
     }
   }
@@ -959,18 +969,16 @@ function trendHints(sampleText: string, style: StyleType, novelGenre: string | u
   const passages = trendPassages(sampleText);
   if (!passages.length) return "";
   const periodSetting = ["ancient", "beast", "nien_dai"].includes(novelGenre || "");
-  const limit = trendIntensity === "light" ? 1 : trendIntensity === "bold" ? 3 : 2;
+  const limit = trendIntensity === "light" ? 2 : trendIntensity === "bold" ? 6 : 4;
   const direct = groundedSlang(passages, periodSetting);
-  const trends = limit > 1 || !direct.length
-    ? selectRelevantTrends(passages.join("\n"), style, periodSetting, limit)
-    : [];
+  const trends = selectRelevantTrends(passages.join("\n"), style, periodSetting, limit);
   const catalog = trends.map((trend) => `${trend.term} — ${trend.vietnameseMeaning}${
-    trend.zhCue ? ` Ví dụ chuyển giọng: “${trend.exampleProfessional}” → “${trend.exampleGenz}”` : ""
+    trend.exampleGenz ? ` (Ví dụ chuyển giọng: “${trend.exampleProfessional}” → “${trend.exampleGenz}”)` : ""
   }`);
-  const suggestions = [...direct.slice(0, catalog.length ? limit - 1 : limit), ...catalog].slice(0, limit);
+  const suggestions = [...direct, ...catalog].slice(0, limit);
   if (!suggestions.length) return "";
-  return `\n[SLANG VÀ CÂU TREND CÓ TÍN HIỆU TRONG ĐOẠN]
-Dịch đúng và đủ trước. Ưu tiên dùng gợi ý ở đúng câu khi khớp ý, giọng nhân vật và thời đại. Khi soát, giữ cách nói có duyên đã dùng hoặc phục hồi sắc thái ở câu nháp còn nhạt. Giữ vai vế, số liệu, đối tượng và diễn biến. Câu đau thương hoặc trang trọng giữ nguyên giọng. Không chép tình tiết từ ví dụ hay thêm lời đùa ngoài nguyên tác.
+  return `\n[SLANG GEN Z VIỆT NAM & CÂU TREND PHÙ HỢP VỚI ĐOẠN NÀY]
+Ưu tiên áp dụng khéo léo các gợi ý dưới đây vào đúng câu có sắc thái tương ứng để bản dịch vừa dễ hiểu ngay vừa sắc sảo, hài hước, đậm chất Gen Z Việt Nam. Đổi cách dùng linh hoạt để không lặp từ. Giữ đủ nghĩa gốc, vai vế và diễn biến. Câu đau thương hoặc trang trọng giữ nguyên giọng.
 ${suggestions.map((suggestion) => "- " + suggestion).join("\n")}\n`;
 }
 
@@ -1010,7 +1018,24 @@ function buildTranslationStyleInstruction(params: {
   } else if (style === "daily") {
     styleInstruction = "Dịch sang tiếng Việt tự nhiên, dễ đọc theo đúng mức độ trang trọng và cảm xúc của nguyên tác.";
   } else if (style === "genz" || style === "cheeky_serious") {
-    styleInstruction = "Dịch sang tiếng Việt tự nhiên. Nếu nguyên tác có chất hài, làm bật điểm rơi bằng nhịp câu, cách tung hứng, nói lẫy hoặc một slang quen thuộc có đúng sắc thái. Giữ xưng hô và thời đại của truyện.";
+    styleInstruction = `Bạn là biên dịch viên bản địa hóa kiêm biên kịch lời thoại chuyên phong cách "Cợt Nhả & Bắt Trend Gen Z Việt Nam 🇻🇳".
+Mục tiêu kép BẮT BUỘC:
+1. SÁNG NGHĨA, DỄ HIỂU NGAY LẦN ĐỌC ĐẦU TIÊN: Hiểu thấu ý gốc (ai làm gì, hàm ý mỉa mai/đá xoáy/bất lực là gì) rồi chuyển hẳn sang tiếng Việt đời thường trôi chảy, gọn gàng, có điểm rơi. TUYỆT ĐỐI tránh lối dịch word-by-word khô cứng hay ghép từ Hán-Việt gây khó hiểu.
+2. GIÀU CHẤT HÀI HƯỚC, CHÂM BIẾM, DÍ DỎM & SLANG GEN Z VIỆT NAM: Chủ động thổi hồn cà khịa, đanh đá có duyên, đối đáp nảy lửa kiểu lồng tiếng TikTok / Threads Việt Nam vào các lượt thoại và tình huống trớ trêu, mỉa mai, khoe khoang, bất lực, sốc, quê độ, lật mặt hay trêu chọc.
+
+[KHO SLANG GEN Z VIỆT NAM & LỐI NÓI CHÂM BIẾM ƯU TIÊN DÙNG ĐÚNG TÌNH HUỐNG]
+- Bất lực / Ngán ngẩm / Khó đỡ: "cạn lời", "hết cứu", "u là trời", "oải cả chưởng", "tới công chuyện rồi", "cái này thì chịu hẳn", "xin phép được từ chối hiểu", "thôi mình xin phép né", "cứu tôi", "gòy xong / chếc gồi".
+- Châm biếm / Cà khịa / Đá xoáy kiểu Threads & lồng tiếng: "ủa alo, ai cho phép?", "ai hỏi mà bộ trưởng trả lời", "cái nết này là sao?", "ủa rồi mắc gì?", "nói ít thôi diễn nhiều quá", "mỏ hỗn", "cợt nhả", "xà lơ" (nói linh tinh), "dữ liệu không khớp với server gốc" (nói sai sự thật/bịa), "miệng vặn ga đi trước, não lả lướt theo sau" (nói trước nghĩ sau), "khả năng tiếp thu có độ trễ" (chậm hiểu), "não tắt chế độ cập nhật" (cố chấp/bảo thủ), "đang tích lũy tài sản" (đang nghèo), "động lực thoái hóa" (lười), "đi làm công ty không em xin cho?" (cà khịa người quá rảnh), "thế mà lại hay" (bóc sự khẩu thị tâm phi), "dịch cabin" (bóc ẩn ý thật).
+- Gây rắc rối / Xui xẻo / Pha xử lý ngớ ngẩn: "báo thủ", "báo đời", "một pha xử lý đi vào lòng đất", "xu cà na", "cạn phước", "kiếp nạn thứ 82", "dự án ma" (kế hoạch hứa suông mãi chưa làm).
+- Sốc / Đứng hình / Quê độ / Muốn tẩu thoát: "xịt keo cứng ngắc", "quê muốn độn thổ", "hướng nội hết phần đời còn lại", "dừng xe đi cho tôi xuống", "về kể không ai tin", "thấy cấn cấn / hơi sus", "cringe" (ngượng giùm).
+- Khen đỉnh / Làm màu / Lật kèo / Thần thái: "đỉnh nóc kịch trần", "cũng ra gì và này nọ đấy", "tuyệt đối điện ảnh", "farm aura" (tạo nét/kiếm điểm ngầu), "let him cook / cứ để nó cook" (để yên cho thể hiện), "slay", "peak", "mid" (tầm thường), "flop", "flex" (khoe khéo), "quay xe" (đổi ý/lật lời), "plot twist", "hẹ hẹ hẹ" (cười gian).
+- Drama / Hóng chuyện / Tình cảm: "thu thập dữ liệu xã hội" / "hóng biến" / "hóng drama", "nấu xói" (nói xấu sau lưng), "delulu" (ảo tưởng), "red flag / green flag", "simp", "overthinking", "check var" (kiểm chứng/soi bằng chứng), "bạn ấy đã nói vậy thì ok đi", "trùng sinh tôi vào chùa quét lá đa".
+- Trợ từ khẩu ngữ Việt tạo nhịp nói duyên dáng: dùng tự nhiên các từ đệm hợp vai vế như "chứ, đấy, nha, cơ à, thật đấy, luôn ấy, trời ơi, ghê chưa, nghe mà cấn...".
+
+[NGUYÊN TẮC CÂN BẰNG]
+- Chủ động dùng slang và lối châm biếm đa dạng giữa các câu (không lặp đi lặp lại một từ) mỗi khi ngữ cảnh có đất diễn (hài, mỉa mai, tranh cãi nhẹ, bóc phốt, khoe mẽ, bất lực, bất ngờ).
+- Câu bi thương, tang sự, cấp cứu, nghiêm túc trang trọng thì giữ sự tôn trọng và tự nhiên, không đùa vô duyên.
+- Với bối cảnh cổ đại / thú thế / niên đại: vẫn giữ trọn sự dí dỏm, châm biếm và khẩu ngữ Việt sắc bén ("cạn lời, quê muốn độn thổ, tới công chuyện, hết cứu, cái nết này, mỏ hỗn, báo đời, nói ít thôi diễn nhiều quá, thế mà lại hay, ai hỏi...") cùng đúng xưng hô cổ trang/thú thế (ta - ngươi, ta - chàng, ta - nàng), chỉ tránh các từ thuần công nghệ như "server", "Zalo", "công ty".`;
   } else if (style === "genz_us") {
     styleInstruction = `Bạn là biên dịch viên chuyên bản địa hóa tiếng lóng Anh-Mỹ sang tiếng Việt trẻ trung, tự nhiên và có duyên. Hãy chuyển đúng sắc thái của slang sang cách nói mà người Việt thực sự hiểu; có thể giữ nguyên một thuật ngữ như “rizz” hoặc “no cap” khi đó là dụng ý/điểm nhấn của câu, nhưng không chêm tiếng Anh ngẫu nhiên. Giữ nguyên độ tự tin, mỉa mai, hài hước hoặc thân mật của người nói.`;
   }
@@ -1024,7 +1049,7 @@ function buildTranslationStyleInstruction(params: {
       ? "Thể hiện sắc thái vừa phải, như lời nói đời thực."
       : emotionalIntensity === "intense"
       ? "Thể hiện rõ thái độ và cảm xúc mạnh khi nguyên tác có căn cứ."
-      : "Đẩy cảm xúc và nhịp điệu lên cao khi nguyên tác thực sự kịch tính; không tự phóng đại nỗi đau hoặc mức độ xung đột.";
+      : "Đẩy cảm xúc, độ nảy của lời thoại và nhịp điệu lên cao khi nguyên tác kịch tính hoặc hài hước; không phóng đại nỗi đau ở cảnh bi thương.";
     instructions += `\n\n[CƯỜNG ĐỘ CẢM XÚC]: ${emotionGuide}`;
   }
 
@@ -1032,15 +1057,17 @@ function buildTranslationStyleInstruction(params: {
     instructions += `
 
 [THỨ TỰ ƯU TIÊN — ÁP DỤNG CHO MỌI VĂN PHONG]
-1. Hiểu nguyên tác trước: ai làm gì, với ai, vì sao, quan hệ và điểm nhìn của từng câu. Giữ sự kiện, ý phủ định, câu hỏi, cường độ cảm xúc và hàm ý. Dịch thành ngữ theo ngữ cảnh.
-2. Soạn bản tiếng Việt trọn nghĩa, mạch lạc, dễ hiểu khi đọc lần đầu. Giữ tên, vai vế và cách gọi đã lưu. Khi chủ thể vẫn rõ ở câu liền trước, dùng ngôi ba hoặc lược chủ ngữ tự nhiên. Nhắc lại tên khi đổi chủ thể, khi đại từ dễ gây nhầm hoặc khi nguyên tác gọi tên có chủ ý.
-3. Sau khi câu đã đúng và rõ, dùng slang hoặc câu nói quen thuộc của người Việt ở câu có chất hài, ngán ngẩm hoặc trêu chọc nếu văn phong và độ bắt trend cho phép. Giữ thái độ và giọng nhân vật. Câu trung tính, bi thương hoặc trang trọng giữ nguyên sắc thái. Bối cảnh cổ đại, thú thế và niên đại dùng cách nói hợp thời, tránh meme hiện đại.
-4. Đối chiếu câu cuối với nguyên tác. Nếu slang làm lệch ý, đổi thái độ hoặc khiến người không biết trend khó hiểu câu, dùng lại cách nói rõ ràng ở bước 2. Chỉ trả bản dịch cuối.
+1. Hiểu trọn nguyên tác trước: ai làm gì, với ai, vì sao, quan hệ, hàm ý mỉa mai/hài hước và điểm nhìn của từng câu. Giữ đủ sự kiện, ý phủ định, câu hỏi, cường độ cảm xúc và thành ngữ theo nghĩa tiếng Việt tự nhiên.
+2. Diễn đạt lại bằng tiếng Việt sáng rõ, mạch lạc, dễ hiểu ngay lần đọc đầu tiên (tuyệt đối không dịch word-by-word hay giữ cấu trúc câu tiếng Trung gượng ép). Giữ tên, vai vế và cách gọi đã lưu. Khi chủ thể đã rõ ở câu liền trước, dùng ngôi ba hoặc lược chủ ngữ tự nhiên.
+3. Với phong cách Gen Z và khi độ bắt trend đang bật: CHỦ ĐỘNG nâng cấp các câu thoại hài hước, cà khịa, châm biếm, khoe khoang, lật mặt, sốc hoặc bất lực bằng slang Gen Z Việt Nam thịnh hành, cách nói ngược dí dỏm và câu cảm thán lồng tiếng có điểm rơi. Câu bi thương hoặc trang trọng giữ nguyên sắc thái tôn trọng.
+4. Đối chiếu câu cuối với nguyên tác để chắc chắn vừa ĐÚNG NGHĨA, DỄ HIỂU vừa GIÀU CHẤT DUYÊN & SLANG VIỆT (khi phong cách cho phép). Chỉ trả bản dịch cuối.
 
-Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người.” Câu này chưa có ý châm chọc.
-“看完他这番离谱的操作，我真无语了。” → “Xem pha xử lý vô lý đó của anh ta, tôi thật sự cạn lời.” Cụm “cạn lời” giữ đúng sự bất lực của người nói.`;
+Ví dụ:
+- “他听完愣住了。” → “Nghe xong, anh ấy sững người.” (câu kể trung tính)
+- “看完他这番离谱的操作，我真无语了。” → “Nhìn pha xử lý đi vào lòng đất đó của hắn, tôi thật sự cạn lời luôn ấy.” (câu bất lực/cà khịa -> bung slang tự nhiên, dễ hiểu ngay)
+- “你是不是太闲了，非得现在来找茬？” → “Bộ rảnh quá sinh nông nổi hay sao, đi làm công ty không tôi xin cho mà cứ phải canh lúc này tới kiếm chuyện vậy?” (câu mỉa mai -> châm biếm dí dỏm kiểu Gen Z VN)`;
 
-    instructions += trendToneInstruction(style, trendIntensity ?? "balanced") + contentToneInstruction(contentSafetyMode);
+    instructions += trendToneInstruction(style, trendIntensity ?? "bold") + contentToneInstruction(contentSafetyMode);
 
     instructions +=
       "\nGiữ nguyên chức năng của câu: phân biệt lời kêu cứu thật với tiếng cảm thán và nhận diện câu hỏi tu từ. Ví dụ, 救命 có thể là ‘Cứu với!’ khi gặp nguy hiểm hoặc ‘Trời ơi!’ khi chỉ cảm thán.\n" +
@@ -1088,14 +1115,14 @@ Ví dụ: “他听完愣住了。” → “Nghe xong, anh ấy sững người
 
   if (humanMode && targetLang === "vi" && (style === "genz" || style === "cheeky_serious")) {
     instructions +=
-      "\n[CHẾ ĐỘ VIẾT NHƯ NGƯỜI THẬT – CỢT NHẢ CÓ KIỂM SOÁT]:\n" +
-      "1. Viết câu Việt gọn, có nhịp nói tự nhiên; ưu tiên động từ mạnh, cách nói đời thường và câu chốt có duyên.\n" +
-      "2. Khi nguyên tác có sự trớ trêu, mỉa mai, khoe khoang, giả vờ, bất lực hoặc chọc ghẹo, hãy làm bật sắc thái đó bằng cách chọn từ sắc sảo và hài hước. Giữ giọng trung tính ở câu trung tính. Đừng thêm lời bình hoặc câu đùa.\n" +
-      "3. Không bắt buộc dùng các từ như ‘keo lỳ’, ‘hết nước chấm’, ‘báo thủ’, ‘trà xanh’, ‘bạch liên hoa’ hay bất kỳ meme cụ thể nào. Chỉ dùng khi thật sự đúng nghĩa; thay đổi cách diễn đạt để tránh lặp.\n" +
-      "4. Không tăng mức xúc phạm. Nếu nguyên tác chỉ trêu nhẹ thì bản dịch cũng trêu nhẹ; chỉ dùng lời nặng khi nguyên tác thực sự gay gắt. Không tự gán nhãn miệt thị như ‘ả ta’, ‘mụ ta’, ‘con mụ’ cho nhân vật.\n" +
-      "5. Chốt xưng hô theo bối cảnh, tuổi tác và quan hệ; ưu tiên ma trận xưng hô hoặc thiết lập nhân vật đã cung cấp. Không tự chuyển sang ‘tao - mày’ chỉ để câu nghe hài.\n" +
-      "6. Giữ bố cục đoạn và dấu thoại có ý nghĩa. Trong văn xuôi được ngắt câu theo nhịp tiếng Việt. Với phụ đề giữ đúng từng dòng. Giữ phần dịch trong phạm vi văn bản nguồn.\n" +
-      "7. Đọc lại như lời thoại của người thật: câu nào gượng, lố, khó hiểu hoặc sai sắc thái thì viết lại đơn giản hơn.\n";
+      "\n[CHẾ ĐỘ VIẾT NHƯ NGƯỜI THẬT – CỢT NHẢ, CHÂM BIẾM & BẮT TREND GEN Z]:\n" +
+      "1. Viết câu Việt gọn, nảy, giàu nhịp nói như người Việt thật đang cà khịa hoặc kể chuyện cuốn hút; đọc một phát hiểu ngay, không lủng củng hay sặc mùi máy dịch.\n" +
+      "2. Khi nguyên tác có sự trớ trêu, mỉa mai, khoe khoang, giả vờ, lật mặt, quê độ, bất lực hay chọc ghẹo, hãy CHỦ ĐỘNG làm bật độ hài và châm biếm bằng slang Gen Z Việt Nam, cách nói ngược dí dỏm và câu chốt có điểm rơi.\n" +
+      "3. Thay đổi từ lóng linh hoạt giữa các câu (ví dụ luân phiên dùng cạn lời, hết cứu, tới công chuyện, ủa alo, xịt keo, quê muốn độn thổ, báo thủ, mỏ hỗn, xà lơ, xu cà na, thế mà lại hay, đỉnh nóc kịch trần, farm aura, delulu...) để thoại tự nhiên, không bị nhàm.\n" +
+      "4. Giữ đúng mức độ thái độ của nhân vật: trêu nhẹ thì cà khịa duyên dáng, gắt thì sắc sảo; không tự ý gắn từ miệt thị thô tục khi nguyên tác không có.\n" +
+      "5. Chốt xưng hô theo bối cảnh, tuổi tác và quan hệ (ưu tiên ma trận xưng hô hoặc thiết lập nhân vật đã lưu). Không tự chuyển sang ‘tao - mày’ nếu vai vế không hợp.\n" +
+      "6. Giữ bố cục đoạn và dấu thoại có ý nghĩa. Trong văn xuôi được ngắt câu theo nhịp tiếng Việt cho sáng nghĩa; với phụ đề giữ đúng từng dòng.\n" +
+      "7. Đọc lại thành tiếng: nếu câu nào còn khô như văn dịch sách giáo khoa ở đoạn đáng lẽ phải hài, hãy đánh bóng cho mặn mà và duyên hơn ngay!\n";
   }
 
   if (targetLang === "vi") {
@@ -1205,7 +1232,7 @@ app.post("/api/translate", async (req, res) => {
       isLongText: rawIsLongText,
       hasTimeOrSubtitle: rawHasTimeOrSubtitle,
       humanMode,
-      trendIntensity = "balanced",
+      trendIntensity = "bold",
       emotionalIntensity = "neutral",
       contentSafetyMode = "faithful",
       enableTtsEmotionTags = true,
@@ -1217,7 +1244,7 @@ app.post("/api/translate", async (req, res) => {
 
     const isChineseToVietnamese = sourceLang === "zh" && targetLang === "vi";
     const shouldReview = isChineseToVietnamese && reviewTranslation !== false;
-    const dynamicTemp = allowsTrends(style) ? 0.45 : 0.3;
+    const dynamicTemp = allowsTrends(style) ? 0.65 : 0.3;
 
     if (!text || typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ error: "Văn bản không được để trống" });
@@ -1390,34 +1417,55 @@ app.post("/api/translate", async (req, res) => {
           }
         }
       };
-      try {
-        const response = await ai.models.generateContent({
-          model: getHealthyModel(ENV_REVIEW_MODEL),
-          contents: JSON.stringify(payload),
-          config: {
-            abortSignal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
-            httpOptions: { retryOptions: { attempts: 1 } },
-            systemInstruction: REVIEW_INSTRUCTIONS + format +
-              (editStoryProse && !subtitle ? "\n\n" + STORY_PROSE_INSTRUCTIONS : "") +
-              trendToneInstruction(style, trendIntensity) + contentToneInstruction(contentSafetyMode) + trendGuideFor(source) +
-              (enableStoryNarration && !subtitle ? "\nGiữ lời mở hoặc kết đã được yêu cầu ở đầu hoặc cuối đoạn." : "") +
-              memory.prompt(source, surrounding),
-            temperature: 0.2,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: { accepted: { type: Type.BOOLEAN }, invalidateMemory: { type: Type.BOOLEAN }, ...revisionFields },
-              required: ["accepted"]
+      const genzReviewGuard = allowsTrends(style) && trendIntensity !== "off"
+        ? "\n[GIỮ & NÂNG TẦM CHẤT GEN Z VIỆT NAM KHI SOÁT]\n" +
+          "- Văn phong đang chọn là Cợt Nhả & Bắt Trend Gen Z Việt Nam. Sửa ngay câu nào tối nghĩa, lủng củng hoặc sặc mùi dịch máy thành tiếng Việt sáng rõ, đọc phát hiểu liền.\n" +
+          "- TUYỆT ĐỐI KHÔNG xóa hay làm nhạt slang Gen Z Việt Nam, lối nói châm biếm, mỉa mai dí dỏm đã dùng đúng ngữ cảnh trong bản nháp (như cạn lời, báo thủ, xịt keo, quê muốn độn thổ, tới công chuyện, hết cứu, ủa alo, xà lơ, mỏ hỗn, quay xe, xu cà na, thế mà lại hay, đỉnh nóc kịch trần, farm aura, delulu...).\n" +
+          "- Nếu một lượt thoại hài hước/cà khịa/bất lực trong bản nháp vẫn còn khô khan hoặc quá nghiêm túc, hãy chủ động nâng cấp bằng slang Việt Nam thịnh hành và nhịp thoại duyên dáng hơn mà vẫn giữ đủ nghĩa gốc.\n"
+        : "";
+      const reviewSystemInstruction = REVIEW_INSTRUCTIONS + format +
+        genzReviewGuard +
+        (editStoryProse && !subtitle ? "\n\n" + STORY_PROSE_INSTRUCTIONS : "") +
+        trendToneInstruction(style, trendIntensity) + contentToneInstruction(contentSafetyMode) + trendGuideFor(source) +
+        (enableStoryNarration && !subtitle ? "\nGiữ lời mở hoặc kết đã được yêu cầu ở đầu hoặc cuối đoạn." : "") +
+        memory.prompt(source, surrounding);
+      const reviewModels = [getHealthyModel(ENV_REVIEW_MODEL), ...FALLBACK_MODEL_SEQUENCE]
+        .filter((model, index, list) => Boolean(model) && list.indexOf(model) === index)
+        .slice(0, 2);
+
+      for (let attempt = 0; attempt < reviewModels.length; attempt++) {
+        const model = reviewModels[attempt];
+        try {
+          const response = await ai.models.generateContent(normalizeModelParams({
+            model,
+            contents: JSON.stringify(payload),
+            config: {
+              abortSignal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]),
+              httpOptions: { retryOptions: { attempts: 1 } },
+              systemInstruction: reviewSystemInstruction,
+              temperature: allowsTrends(style) ? 0.35 : 0.2,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: { accepted: { type: Type.BOOLEAN }, invalidateMemory: { type: Type.BOOLEAN }, ...revisionFields },
+                required: ["accepted"]
+              }
             }
+          }));
+          signal.throwIfAborted();
+          return readTranslationJson<ReviewDecision>(response);
+        } catch (error) {
+          signal.throwIfAborted();
+          const isTimeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+          if (attempt < reviewModels.length - 1) {
+            console.warn(`Soát bản dịch trên ${model} thất bại (${isTimeout ? "quá thời gian" : (error instanceof Error ? error.name : "lỗi phản hồi")}), chuyển sang ${reviewModels[attempt + 1]}...`);
+            continue;
           }
-        });
-        signal.throwIfAborted();
-        return readTranslationJson<ReviewDecision>(response);
-      } catch (error) {
-        signal.throwIfAborted();
-        console.warn("Không soát được bản dịch:", error instanceof Error ? error.name : "Lỗi phản hồi");
-        return undefined;
+          console.warn("Bỏ qua bước soát tự động (giữ bản dịch chính):", isTimeout ? "Quá thời gian phản hồi" : (error instanceof Error ? error.message : "Lỗi phản hồi"));
+          return undefined;
+        }
       }
+      return undefined;
     }
 
     function invalidateDraftMemory(result: ModelTranslationOutput) {

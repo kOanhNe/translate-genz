@@ -102,9 +102,9 @@ export default function App() {
       if (saved === "off" || saved === "light" || saved === "balanced" || saved === "bold") {
         return saved;
       }
-      return "balanced";
+      return "bold";
     } catch {
-      return "balanced";
+      return "bold";
     }
   });
 
