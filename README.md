@@ -21,7 +21,7 @@ Trên macOS hoặc Linux, thay lệnh `Copy-Item` bằng `cp .env.example .env`.
 | --- | --- |
 | `GEMINI_API_KEY` | Khóa bắt buộc để gọi Gemini |
 | `PORT` | Cổng máy chủ, mặc định `3000` |
-| `GEMINI_MODEL` | Mô hình ưu tiên để dịch, mặc định `gemini-flash-lite-latest` |
+| `GEMINI_MODEL` | Mô hình ưu tiên để dịch, mặc định `gemini-4-hydrogen` |
 | `GEMINI_REVIEW_MODEL` | Mô hình ưu tiên để đối chiếu. Khi để trống, máy chủ áp dụng cùng cơ chế chọn mô hình như lượt dịch |
 
 Chạy ứng dụng ở chế độ phát triển.
@@ -46,7 +46,7 @@ npm start
 3. Bấm **Dịch sang tiếng Việt** hoặc nhấn **Ctrl / ⌘ + Enter**. Dùng **Esc** để dừng yêu cầu đang chạy.
 4. Sao chép bản dịch từ ô bên phải. Với SRT và VTT, máy chủ dịch phần lời thoại và giữ chỉ mục, mốc thời gian cùng cấu trúc dòng của tệp.
 
-Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để giữ chất hài và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Lượt dịch và lượt soát đều dùng mức đã chọn.
+Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để nhấn chất cà khịa, hài hước và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Mức **Đậm** dùng đa dạng slang khi cảnh có nhiều lượt thoại phù hợp. Mức **Tắt** giữ sắc thái bằng cách nói thông thường. Lượt dịch và lượt soát dùng chung mức đã chọn.
 
 Trong **Tùy chọn dịch**, **Cách diễn đạt → Sát nguyên tác** mặc định dịch cả lời chửi và từ nhạy cảm theo đúng nghĩa, đúng mức độ. Chọn **Nói giảm cho quảng cáo** nếu muốn dùng từ nhẹ hơn.
 

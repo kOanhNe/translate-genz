@@ -41,6 +41,21 @@ test("respects the selected trend intensity, setting and faithful wording", () =
   assert.match(contentToneInstruction("advertiser_safe"), /Dùng cách nói giảm/);
 });
 
+test("gives Gen Z several ways to keep the source joke without adding a duration", () => {
+  const source = "他听完呆住了。你少阴阳怪气。又来这套土味情话？";
+  const hints = groundedSlang(trendPassages(source), false).join("\n");
+  assert.match(hints, /đứng hình/);
+  assert.match(hints, /cà khịa/);
+  assert.match(hints, /thả thính/);
+  assert.doesNotMatch(hints, /\d+ giây|năm giây/);
+
+  assert.match(trendToneInstruction("genz", "bold", "modern"), /tiếng lóng thịnh hành/);
+  assert.match(trendToneInstruction("genz", "bold", "ancient"), /hợp thời đại/);
+  assert.doesNotMatch(trendToneInstruction("genz", "off"), /điểm rơi|TikTok/);
+  assert.deepEqual(groundedSlang(trendPassages("医生说他得了癌症，已经没救了。"), false), []);
+  assert.deepEqual(groundedSlang(trendPassages("老六在研究八卦图。"), false), []);
+});
+
 test("a revision can repair a lost near-miss, quantity and borrowed-book detail", () => {
   const draft = "Anh ấy làm mất mấy cuốn sách.";
   assert.equal(readReviewedText({ accepted: false, revisedText: quantity.reference }, quantity.source, draft), quantity.reference);
