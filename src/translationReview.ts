@@ -1,4 +1,5 @@
 import type { TranslateResponse, TranslationChange } from "./types";
+import { preservesSubtitleLine } from "./subtitles";
 
 export interface SubtitleReviewLine {
   id: number;
@@ -104,11 +105,6 @@ export function getReviewChanges(result: ReviewDecision, source: string, draft: 
   return examples.length ? examples : valid(fullSentence) ? [fullSentence] : [];
 }
 
-// These are formatting markers, not dialogue to be edited.
-function subtitleMarkers(text: string): string[] {
-  return text.match(/<\/?[a-z][^>\r\n]*>|\{\\[^}\r\n]+\}|♪/giu) || [];
-}
-
 export function readReviewedSubtitles(result: ReviewDecision, lines: SubtitleReviewLine[]): Map<number, string> | undefined {
   const merged = new Map(lines.map(({ id, draft }) => [id, draft]));
   if (result.accepted === false) {
@@ -119,7 +115,7 @@ export function readReviewedSubtitles(result: ReviewDecision, lines: SubtitleRev
       const line = byId.get(change?.id);
       const translation = typeof change?.translatedText === "string" ? change.translatedText.trim() : "";
       if (!line || seen.has(line.id) || !translation || /[\r\n]/.test(translation)) return;
-      if (JSON.stringify(subtitleMarkers(translation)) !== JSON.stringify(subtitleMarkers(line.source))) return;
+      if (!preservesSubtitleLine(line.source, translation)) return;
       seen.add(line.id);
       merged.set(line.id, translation);
     }
@@ -128,8 +124,7 @@ export function readReviewedSubtitles(result: ReviewDecision, lines: SubtitleRev
   }
   const validLines = lines.every((line) => {
     const value = merged.get(line.id)!;
-    return !isCopiedChinese(line.source, value) &&
-      JSON.stringify(subtitleMarkers(value)) === JSON.stringify(subtitleMarkers(line.source));
+    return !isCopiedChinese(line.source, value) && preservesSubtitleLine(line.source, value);
   });
   const madeCorrection = result.accepted || lines.some((line) => merged.get(line.id) !== line.draft);
   return validLines && madeCorrection ? merged : undefined;

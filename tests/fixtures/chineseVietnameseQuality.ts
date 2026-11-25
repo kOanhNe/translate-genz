@@ -1,4 +1,16 @@
-export const chineseVietnameseQuality = [
+import type { CharacterName, CharacterRelationship } from "../../src/types";
+
+export interface TranslationQualityCase {
+  id: string;
+  source: string;
+  reference: string;
+  focus: string;
+  novelGenre?: string;
+  characterNames?: CharacterName[];
+  characterRelationships?: CharacterRelationship[];
+}
+
+export const chineseVietnameseQuality: TranslationQualityCase[] = [
   {
     id: "negation",
     source: "我不是不想去，只是答应了她今天留下。",
@@ -52,5 +64,56 @@ export const chineseVietnameseQuality = [
     source: "她抱起受伤的狗，把它送到医院检查血液。",
     reference: "Cô ấy bế con chó bị thương lên rồi đưa nó đến bệnh viện để xét nghiệm máu.",
     focus: "Giữ nghĩa đen của chó và máu. Không biến việc đi xét nghiệm thành hiến máu."
+  },
+  {
+    id: "ocr-lookalike",
+    source: "她朝门囗看了一眼，确认门外没人，才把信塞进抽屉。",
+    reference: "Cô liếc ra cửa. Thấy bên ngoài vắng người, cô mới nhét lá thư vào ngăn kéo.",
+    focus: "OCR nhầm 口 thành 囗 trong 门口. Giữ đúng người thực hiện và điều kiện chỉ cất thư sau khi biết bên ngoài vắng người."
+  },
+  {
+    id: "ocr-missing-character",
+    source: "“你不是跟我说好，今天不□诉他吗？”她压低了声音。",
+    reference: "“Chẳng phải đã hứa với tôi hôm nay sẽ không nói cho anh ấy biết sao?” Cô hạ giọng.",
+    focus: "Suy ra chữ 告 còn thiếu trong 告诉. Giữ câu hỏi chất vấn, người được giữ bí mật và chi tiết cô hạ giọng."
+  },
+  {
+    id: "speaker-switch",
+    source: "陈渊对天夏说：“我替你守着。”天夏摇摇头：“不用，你先进屋。”",
+    reference: "Trần Uyên nói với Thiên Hạ: “Ta canh giúp nàng.” Thiên Hạ lắc đầu: “Không cần đâu, chàng vào nhà trước đi.”",
+    focus: "Nhận ra đổi người nói giữa hai câu. Trần Uyên gọi Thiên Hạ là nàng, Thiên Hạ gọi Trần Uyên là chàng.",
+    novelGenre: "ancient",
+    characterNames: [
+      { original: "陈渊", mapped: "Trần Uyên", thirdPerson: "chàng ấy" },
+      { original: "天夏", mapped: "Thiên Hạ", thirdPerson: "nàng ấy" }
+    ],
+    characterRelationships: [
+      { id: "tran-uyen-thien-ha", personA: "Trần Uyên", personB: "Thiên Hạ", personAOriginal: "陈渊", personBOriginal: "天夏",
+        aToB: "ta - nàng", bToA: "ta - chàng", source: "manual" }
+    ]
+  },
+  {
+    id: "wordplay",
+    source: "工资没涨，血压倒是涨了。",
+    reference: "Lương thì chẳng tăng, huyết áp lại tăng rồi đấy.",
+    focus: "Giữ phép lặp 涨 và sự trớ trêu giữa lương với huyết áp. Không biến lời tự giễu thành chẩn đoán bệnh."
+  },
+  {
+    id: "srt-continuation",
+    source: "41\n00:00:12,100 --> 00:00:13,600\n我不是不想去，\n\n42\n00:00:13,700 --> 00:00:16,700\n只是答应了妈妈今天留下。\n",
+    reference: "41\n00:00:12,100 --> 00:00:13,600\nKhông phải tôi không muốn đi,\n\n42\n00:00:13,700 --> 00:00:16,700\nchỉ là tôi đã hứa với mẹ hôm nay sẽ ở lại.\n",
+    focus: "Câu phủ định kép kéo qua hai mốc. Nối nghĩa rồi chia lại theo hai vế, giữ nguyên số thứ tự và thời gian. Người kể là người hứa ở lại."
+  },
+  {
+    id: "srt-speaker-boundary",
+    source: "8\n00:00:15,100 --> 00:00:16,500\n- 你不是答应我，\n\n9\n00:00:16,500 --> 00:00:18,400\n周五前不告诉她吗？\n\n10\n00:00:18,450 --> 00:00:20,300\n- 我没告诉她。\n",
+    reference: "8\n00:00:15,100 --> 00:00:16,500\n- Chẳng phải anh đã hứa với tôi\n\n9\n00:00:16,500 --> 00:00:18,400\nsẽ không nói cho cô ấy trước thứ Sáu sao?\n\n10\n00:00:18,450 --> 00:00:20,300\n- Tôi đâu có nói cho cô ấy.\n",
+    focus: "Mục 8 và 9 là một câu hỏi, mục 10 đổi người nói. Giữ mốc thứ Sáu và hai dấu gạch đầu lời thoại."
+  },
+  {
+    id: "no-invented-duration",
+    source: "他听完，呆住了。",
+    reference: "Nghe xong, anh sững người.",
+    focus: "Ca hồi quy lỗi từng gợi ý “đứng hình mất 5 giây”. Chỉ giữ phản ứng sững người vì nguồn không nêu thời lượng."
   }
 ];

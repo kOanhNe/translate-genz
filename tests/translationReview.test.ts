@@ -5,6 +5,7 @@ import {
 } from "../src/translationReview";
 import { chineseVietnameseQuality } from "./fixtures/chineseVietnameseQuality";
 import { contentToneInstruction, groundedSlang, trendPassages, trendToneInstruction } from "../src/translationTone";
+import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkInput, subtitleReadability } from "../src/subtitles";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -91,6 +92,45 @@ test("subtitle revisions replace only their line and retain formatting markers",
   ]) {
     assert.equal(readReviewedSubtitles({ accepted: false, replacements }, lines), undefined);
   }
+});
+
+test("keeps a sentence spanning subtitle cues in one request near the chunk boundary", () => {
+  const example = chineseVietnameseQuality.find(({ id }) => id === "srt-continuation")!;
+  const earlier = "40\n00:00:09,100 --> 00:00:12,000\n他说完了。\n\n";
+  const { cues } = readSubtitle(earlier + example.source);
+  const chunks = planSubtitleChunks(cues, 2);
+  assert.deepEqual(chunks.map(({ lineCount }) => lineCount), [1, 2]);
+  const { prompt, source } = subtitleChunkInput(chunks[1], "zh");
+  assert.deepEqual(prompt.continuations, [{ ids: [0, 1], source: "我不是不想去，只是答应了妈妈今天留下。" }]);
+  assert.deepEqual(prompt.lines.map(({ cue, durationMs }) => [cue, durationMs]), [[2, 1500], [3, 3000]]);
+  assert.match(chineseGrammarHints(source), /Giữ phạm vi/);
+});
+
+test("keeps a split question together without joining the reply to the same sentence", () => {
+  const example = chineseVietnameseQuality.find(({ id }) => id === "srt-speaker-boundary")!;
+  const { parts, cues } = readSubtitle(example.source.replaceAll("\n", "\r\n"));
+  const { prompt } = subtitleChunkInput(planSubtitleChunks(cues)[0], "zh");
+  assert.deepEqual(prompt.continuations.map(({ ids }) => ids), [[0, 1]]);
+  const reference = readSubtitle(example.reference.replaceAll("\n", "\r\n"));
+  cues.forEach((cue, index) => cue.lines.forEach(({ index: lineIndex }, line) => {
+    parts[lineIndex] = reference.cues[index].lines[line].text;
+  }));
+  assert.equal(parts.join(""), example.reference.replaceAll("\n", "\r\n"));
+  assert(sameSubtitleStructure(example.source, example.reference));
+  assert(!sameSubtitleStructure(example.source, example.reference.replace("00:00:16,500", "00:00:16,501")));
+  assert(!sameSubtitleStructure(example.source, example.reference.replace("\n\n10\n", "\n10\n")));
+});
+
+test("leaves VTT metadata alone and flags cue reading speed without changing its text", () => {
+  const text = "WEBVTT\n\nNOTE Ghi chú\n00:01.000 --> 00:02.000\nKhông dịch\n\n"
+    + "chapter-1\n00:03.000 --> 00:04.000 align:start\n<i>abcdefghijklmnopqr</i>\n\n"
+    + "00:04.000 --> 00:07.000\n<i>abcdefghijklmnopqr</i>\n";
+  const { cues, parts } = readSubtitle(text);
+  assert.equal(cues.length, 2);
+  assert.deepEqual(subtitleReadability(cues), {
+    count: 1, examples: [{ label: "1", start: "00:03.000", charactersPerSecond: 18 }]
+  });
+  assert.equal(parts.join(""), text);
 });
 
 test("comparison excerpts must exist in the original, draft and corrected text", () => {

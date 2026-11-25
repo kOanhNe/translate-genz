@@ -16,6 +16,7 @@ import {
   REVIEW_INSTRUCTIONS, STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ReviewDecision, type ModelTranslationOutput
 } from "./src/translationReview.ts";
 import { allowsTrends, contentToneInstruction, groundedSlang, isPeriodSetting, trendPassages, trendToneInstruction } from "./src/translationTone.ts";
+import { planSubtitleChunks, preservesSubtitleLine, readSubtitle, SUBTITLE_TIMELINE, subtitleChunkInput } from "./src/subtitles.ts";
 import {
   type ContentSafetyMode,
   TrendItem,
@@ -312,34 +313,6 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
       continue;
     }
   }
-}
-
-const SUBTITLE_TIMELINE = /^[ \t\uFEFF]*(?:\d{1,3}:)?\d{2}:\d{2}(?:[.,]\d{1,3})?[ \t]*-->[ \t]*(?:\d{1,3}:)?\d{2}:\d{2}(?:[.,]\d{1,3})?(?=[ \t\r\n]|$)/m;
-
-function readSubtitle(text: string) {
-  const parts = text.split(/(\r\n|\n|\r)/);
-  const translatableLines: { index: number; text: string }[] = [];
-  let inCue = false;
-  let inMetadata = false;
-
-  for (let index = 0; index < parts.length; index += 2) {
-    const line = parts[index];
-    const trimmed = line.trim();
-    if (!trimmed) {
-      inCue = false;
-      inMetadata = false;
-    } else if (!inCue && /^(?:NOTE(?:\s|$)|STYLE$|REGION$)/.test(trimmed)) {
-      inMetadata = true;
-    } else if (!inMetadata && SUBTITLE_TIMELINE.test(line)) {
-      inCue = true;
-    } else if (inCue) {
-      // Also support SRT files that omit a blank line before the next numbered cue.
-      if (/^\d+$/.test(trimmed) && SUBTITLE_TIMELINE.test(parts[index + 2] || "")) continue;
-      translatableLines.push({ index, text: line });
-    }
-  }
-
-  return { parts, translatableLines };
 }
 
 function splitLongTranslation(text: string) {
@@ -1256,7 +1229,7 @@ app.post("/api/translate", async (req, res) => {
     let systemInstruction = buildTranslationStyleInstruction({
       sourceLang, targetLang, style, novelGenre, novelPronoun,
       fullContext, humanMode, trendIntensity, emotionalIntensity, contentSafetyMode,
-      enableTtsEmotionTags, enableStoryNarration
+      enableTtsEmotionTags, enableStoryNarration: enableStoryNarration && !isSubtitle
     });
     if (editStoryProse) systemInstruction += "\n\n" + STORY_PROSE_INSTRUCTIONS;
 
@@ -1312,12 +1285,7 @@ app.post("/api/translate", async (req, res) => {
     } : {};
 
     if (isSubtitle) {
-      systemInstruction +=
-        "\n[BẮT BUỘC KHÔNG ĐƯỢC THIẾU DÒNG - BẢO TOÀN CẤU TRÚC PHỤ ĐỀ SRT/VTT]:\n" +
-        "- Văn bản đầu vào là định dạng phụ đề (phổ biến dạng số thứ tự chỉ mục, mốc thời gian dạng '00:13:05,133 sang 00:13:06,499' và các câu hội thoại lẻ tẻ).\n" +
-        "- Bạn bắt buộc phải duy trì 100% cấu trúc phụ đề này ở đầu ra dịch. Giữ nguyên toàn bộ số chỉ mục (ví dụ: '275', '276', '277', '278') và mọi mốc thời gian của từng phân đoạn chính xác đến từng ký tự, không được thay đổi, dịch hay lược bỏ mốc thời gian.\n" +
-        "- TUYỆT ĐỐI KHÔNG ĐƯỢC GỘP DÒNG, không được nhảy cóc, không được bỏ qua bất kỳ một phân đoạn phụ đề nào dù là ngắn nhất. Nếu đầu vào của người dùng kết thúc ở phân đoạn chỉ mục thứ 278, đầu ra dịch của bạn cũng bắt buộc phải có đầy đủ phần dịch đứng ở vị trí thứ 278.\n" +
-        "- Hãy dịch lần lượt từng phân đoạn một cách đầy đủ và trọn vẹn từ đầu cho tới cuối văn bản gốc.\n";
+      systemInstruction += "\n[PHỤ ĐỀ SRT/VTT] Dịch đầy đủ lời thoại theo id. Máy chủ sẽ chép từng bản dịch vào đúng dòng gốc và giữ số thứ tự, timestamp cùng bố cục. Chỉ trả lời thoại theo schema.\n";
     } else if (isLongText) {
       systemInstruction +=
         "\n[KHÔNG ĐƯỢC DỊCH THIẾU - BẢO TOÀN SỐ DÒNG/ĐOẠN VĂN]:\n" +
@@ -1326,7 +1294,7 @@ app.post("/api/translate", async (req, res) => {
         "- Giữ nguyên số lượng dòng trống rải rác hoặc cách xuống dòng của văn bản nguồn để người dùng dễ so sánh.\n";
     }
 
-    if (hasTimeOrSubtitle) {
+    if (hasTimeOrSubtitle && !isSubtitle) {
       systemInstruction +=
         "\n[BẮT BUỘC BẢO TOÀN GIỮ NGUYÊN 100% MỐC THỜI GIAN ĐÃ NHẬP - TUYỆT ĐỐI KHÔNG SỬA ĐỔI]:\n" +
         "- Văn bản đầu vào do người dùng cung cấp có chứa các mốc thời gian, giờ giấc (ví dụ dạng mốc phụ đề '00:13:05,133 đến 00:13:06,499' hoặc mốc giờ phút đơn lẻ '13:05', '12:52:03', v.v.).\n" +
@@ -1364,7 +1332,7 @@ app.post("/api/translate", async (req, res) => {
 
     async function runReview(payload: object, source: string, surrounding = "", subtitle = false) {
       const format = subtitle
-        ? "\nSoát lời thoại theo id. Chỉ trả replacements cho dòng cần sửa. Mỗi bản dịch thay thế vẫn nằm trên một dòng, đúng id ban đầu."
+        ? "\nSoát từng câu trọn ý. Đọc continuations để hiểu chỗ một câu vắt qua nhiều dòng hoặc mốc. Nếu phải dời một vế, sửa các id liên quan cùng lượt để giữ đủ ý, đúng thứ tự và tránh lặp. Chỉ trả replacements cho dòng cần sửa. Mỗi bản thay thế nằm trên một dòng, đúng id ban đầu."
         : "\nNếu cần sửa, trả revisedText đầy đủ của đoạn hiện tại và giữ các đoạn xuống hàng. Có thể trả tối đa 3 changes gồm trích đoạn source, before, after. Chép đúng nguyên văn từng trích đoạn từ nguồn, bản nháp và bản sửa để đối chiếu.";
       const revisionFields = subtitle ? {
         replacements: {
@@ -1472,32 +1440,24 @@ app.post("/api/translate", async (req, res) => {
 
     if (isSubtitle) {
       usedChunking = true;
-      const { parts, translatableLines } = readSubtitle(text);
+      const { parts, cues } = readSubtitle(text);
+      const chunks = planSubtitleChunks(cues);
 
-      if (translatableLines.length === 0) {
+      if (!chunks.length) {
         return res.status(400).json({ error: "Không tìm thấy lời thoại trong phụ đề." });
       } else {
-        const chunkSize = 70;
-        const totalChunks = Math.ceil(translatableLines.length / chunkSize);
+        const totalChunks = chunks.length;
         const explanations: string[] = [];
 
-        console.info(`[SEQUENTIAL SUBTITLE CHUNKING] Starting sequential translation of ${totalChunks} subtitle chunks (size: ${chunkSize}).`);
+        console.info(`[SEQUENTIAL SUBTITLE CHUNKING] Starting sequential translation of ${totalChunks} subtitle chunks.`);
 
         const results = [];
         let prevPairs: { src: string; tgt: string }[] = [];
 
         for (let i = 0; i < totalChunks; i++) {
-          const chunkLines = translatableLines.slice(i * chunkSize, (i + 1) * chunkSize);
-          const promptInput = chunkLines.map((line, idx) => ({ id: idx, text: line.text }));
-          const chunkSource = chunkLines.map((line) => line.text).join("\n");
-          const ctxBefore = prevPairs.length
-            ? "[NGỮ CẢNH TRƯỚC - CHỈ ĐỌC ĐỂ GIỮ MẠCH VÀ XƯNG HÔ, KHÔNG DỊCH LẠI, KHÔNG ĐƯA VÀO KẾT QUẢ]:\n" +
-              prevPairs.map(p => "- " + p.src + "  =>  " + p.tgt).join("\n") + "\n\n"
-            : "";
-          const nextSrc = translatableLines.slice((i + 1) * chunkSize, (i + 1) * chunkSize + 3).map(l => l.text);
-          const ctxAfter = nextSrc.length
-            ? "\n\n[NGỮ CẢNH SAU - CHỈ ĐỌC, KHÔNG DỊCH]:\n" + nextSrc.map(t => "- " + t).join("\n")
-            : "";
+          const { lines: chunkLines, source: chunkSource, prompt } = subtitleChunkInput(chunks[i], sourceLang);
+          const nextSrc = chunks[i + 1]?.groups.flat().slice(0, 3).map(({ text }) => text) || [];
+          const surrounding = [...prevPairs.map(({ src }) => src), ...nextSrc].join("\n");
           const isFinalChunk = (i === totalChunks - 1);
 
           const modelToUse = getHealthyModel();
@@ -1521,14 +1481,14 @@ app.post("/api/translate", async (req, res) => {
 
           const response = await generateContentWithRetry(ai, {
             model: modelToUse,
-            contents: ctxBefore + "Dưới đây là danh sách các câu thoại trong tệp phụ đề (Phần " + (i + 1) + " trên " + totalChunks + "). Hãy dịch chính xác các câu thoại này sang ngôn ngữ đích, đảm bảo bối cảnh tự nhiên, nhất quán xưng hô và chuẩn xác thể loại:\n\n" + JSON.stringify(promptInput) + ctxAfter,
+            contents: JSON.stringify({ ...prompt, before: prevPairs, after: nextSrc }),
             config: {
               abortSignal: signal,
-              systemInstruction: instructionFor(chunkSource, prevPairs.map((pair) => pair.src).join("\n")) +
+              systemInstruction: instructionFor(chunkSource, surrounding) +
                 "\n\n[QUY TẮC CHO PHẦN PHỤ ĐỀ " + (i + 1) + " TRÊN " + totalChunks + "]:\n" +
-                "- Nhận danh sách JSON gồm 'id' và 'text'. Dịch từng câu thoại thật tự nhiên, chuẩn phong cách.\n" +
-                "- Trả về mảng JSON 'translations' gồm các phần tử có 'id' tương ứng và 'translatedText'.\n" +
-                "- Trả về đủ " + chunkLines.length + " câu thoại, không gộp câu, không bỏ sót câu nào.\n" +
+                "- Đọc cả đoạn để hiểu người nói và xưng hô. Trường continuations nối những dòng có thể cùng một câu. Dùng để hiểu đủ ý trước khi dịch. Nếu mạch thoại đổi người hoặc đổi ý, tách theo lời gốc.\n" +
+                "- Chia lời Việt trở lại từng id theo vế tương ứng. Giữ đúng thứ tự lời nói, gọn vừa thời lượng hiển thị trong durationMs. Các dòng cùng cue chia sẻ thời lượng đó. Nếu câu từ chưa hết ở một mốc, viết tiếp tự nhiên ở mốc kế. Tránh nhắc lại cả câu hoặc đẩy hết ý vào một dòng.\n" +
+                "- Dùng before và after làm ngữ cảnh. Chỉ dịch lines. Trả translations gồm đủ " + chunkLines.length + " mục id và translatedText, mỗi mục trên một dòng lời thoại.\n" +
                 "- Bảo toàn các thẻ phụ đề: <i>...</i>, <b>...</b>, {\\an8}, {\\pos(...)}, dấu gạch '- ', nốt nhạc '♪'.",
               temperature: dynamicTemp,
               responseMimeType: "application/json",
@@ -1561,10 +1521,11 @@ app.post("/api/translate", async (req, res) => {
             return res.status(502).json({ error: `Gemini trả thiếu lời thoại ở phần ${i + 1}/${totalChunks}. Hãy thử dịch lại.` });
           }
 
-          const reviewLines = chunkLines.map((line, id) => ({ id, source: line.text, draft: resMap.get(id)! }));
+          const reviewLines = prompt.lines.map(({ text: source, ...line }) => ({ ...line, source, draft: resMap.get(line.id)! }));
           if (shouldReview) {
-            const audit = await runReview({ lines: reviewLines, before: prevPairs, after: nextSrc }, chunkSource,
-              [...prevPairs.map((pair) => pair.src), ...nextSrc].join("\n"), true);
+            const audit = await runReview({
+              lines: reviewLines, continuations: prompt.continuations, before: prevPairs, after: nextSrc
+            }, chunkSource, surrounding, true);
             const revised = audit && readReviewedSubtitles(audit, reviewLines);
             if (!revised) {
               incompleteReview = true;
@@ -1581,6 +1542,9 @@ app.post("/api/translate", async (req, res) => {
               delete chunkResult.explanation;
             }
           }
+          if (reviewLines.some((line) => !preservesSubtitleLine(line.source, resMap.get(line.id)!))) {
+            throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} có dòng bị đổi định dạng. Hãy thử dịch lại.`);
+          }
           if (isChineseToVietnamese && reviewLines.some((line) => isCopiedChinese(line.source, resMap.get(line.id)!))) {
             throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} còn lời thoại tiếng Trung chưa dịch. Hãy thử lại.`);
           }
@@ -1590,7 +1554,7 @@ app.post("/api/translate", async (req, res) => {
             src: line.text,
             tgt: resMap.get(chunkLines.length - Math.min(4, chunkLines.length) + index)!
           }));
-          memory.learn(chunkResult, chunkSource, [...resMap.values()].join("\n"));
+          memory.learn(chunkResult, chunkSource, reviewLines.map(({ id }) => resMap.get(id)!).join("\n"));
           results.push(chunkResult);
         }
 

@@ -46,6 +46,8 @@ npm start
 3. Bấm **Dịch sang tiếng Việt** hoặc nhấn **Ctrl / ⌘ + Enter**. Dùng **Esc** để dừng yêu cầu đang chạy.
 4. Sao chép bản dịch từ ô bên phải. Với SRT và VTT, máy chủ dịch phần lời thoại và giữ chỉ mục, mốc thời gian cùng cấu trúc dòng của tệp.
 
+Khi một câu có thể vắt qua nhiều mốc, máy chủ đưa cả câu vào ngữ cảnh và yêu cầu AI chia lời Việt lại theo từng dòng gốc. Mục cảnh báo tốc độ đọc nêu các đoạn vượt ngưỡng tham khảo 17 ký tự/giây. Bản dịch vẫn giữ nguyên các mốc. [Hướng dẫn phụ đề tiếng Việt của Netflix](https://partnerhelp.netflixstudios.com/hc/en-us/articles/220447048-Vietnamese-Timed-Text-Style-Guide)
+
 Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để nhấn chất cà khịa, hài hước và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Mức **Đậm** dùng đa dạng slang khi cảnh có nhiều lượt thoại phù hợp. Mức **Tắt** giữ sắc thái bằng cách nói thông thường. Lượt dịch và lượt soát dùng chung mức đã chọn.
 
 Trong **Tùy chọn dịch**, **Cách diễn đạt → Sát nguyên tác** mặc định dịch cả lời chửi và từ nhạy cảm theo đúng nghĩa, đúng mức độ. Chọn **Nói giảm cho quảng cáo** nếu muốn dùng từ nhẹ hơn.
@@ -102,9 +104,16 @@ npm run build
 npm run eval:translation -- quantity
 ```
 
-Bỏ `quantity` để chạy toàn bộ [bộ câu kiểm thử Trung–Việt](tests/fixtures/chineseVietnameseQuality.ts). Lệnh in câu gốc, bản tham chiếu và kết quả khi bật hoặc tắt soát. Mỗi ca gọi Gemini ở cả hai chế độ. Nếu máy chủ dùng cổng khác `3000`, đặt biến môi trường `PORT` tương ứng trong terminal chạy lệnh đánh giá.
+Bỏ `quantity` để chạy toàn bộ [bộ kiểm thử Trung–Việt](tests/fixtures/chineseVietnameseQuality.ts), gồm các ca tái hiện lỗi OCR, đổi người nói, chơi chữ và câu qua nhiều mốc SRT. Lệnh in bản tham chiếu và kết quả bật hoặc tắt soát. Với SRT, lệnh kiểm tra cấu trúc và báo số mục có tốc độ đọc cao. Nếu máy chủ dùng cổng khác `3000`, đặt `PORT` tương ứng.
 
-Khi đọc kết quả, chấm **đủ và đúng ý** trước, sau đó chấm độ tự nhiên và chất hài. Ưu tiên thêm các đoạn truyện thực tế từng gặp lỗi, nhất là nơi có phủ định, chuyển người nói, thuật ngữ riêng hoặc chơi chữ.
+Thêm `--judge` để Gemini chấm hai bản ẩn danh theo thang 0–4 trên từng tiêu chí **đúng nghĩa**, **đúng xưng hô** và **đọc tự nhiên**. Tùy chọn này dùng thêm một lượt gọi Gemini mỗi ca và đọc khóa từ `GEMINI_API_KEY`. Có thể đặt `GEMINI_EVAL_MODEL` để chọn mô hình chấm.
+
+```powershell
+npm run eval:translation -- srt-continuation --judge
+npm run eval:translation -- --cases ./ca-dich-thuc-te.json --judge
+```
+
+Tệp ca riêng là mảng JSON. Mỗi mục có bốn trường chuỗi `id`, `source`, `reference` và `focus`. Có thể thêm `novelGenre`, `characterNames` và `characterRelationships` theo cấu trúc của hồ sơ để kiểm tra xưng hô.
 
 ## Mã nguồn chính
 

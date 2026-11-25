@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   ArrowRight, BookOpen, Check, ChevronDown, ClipboardPaste, Copy, Languages,
   LoaderCircle, RotateCcw, Settings2, Square, Trash2, Upload, Users
 } from "lucide-react";
 import { STORY_NARRATION_PRESETS, TTS_EMOTION_TAGS, ZH_VI_NATURAL_TRANSLATION_GUIDE } from "../../data";
 import { allowsTrends } from "../../translationTone";
+import { readSubtitle, SUBTITLE_TIMELINE, subtitleReadability, VIETNAMESE_READING_SPEED } from "../../subtitles";
 import type { ContentSafetyMode, EmotionalIntensity, StyleType, TranslateResponse, TrendIntensity } from "../../types";
 import type { CharacterMemoryProps } from "../CharacterManager/CharacterMemory";
 import type { MemorySheet } from "../CharacterManager/StoryMemorySheet";
@@ -88,6 +89,9 @@ export function TranslationPanel({
   const qualityNotice = translatedText && reviewStatus === "incomplete"
     ? "Chưa đối chiếu được hết với bản gốc. Kết quả còn phần bản nháp."
     : "";
+  const readingSpeed = useMemo(() => SUBTITLE_TIMELINE.test(translatedText)
+    ? subtitleReadability(readSubtitle(translatedText).cues)
+    : undefined, [translatedText]);
 
   useEffect(() => () => clearTimeout(clipboardTimer.current), []);
 
@@ -368,6 +372,23 @@ export function TranslationPanel({
                 <div className="detail-content translation-notes">
                   {translationExplanation && <p>{translationExplanation}</p>}
                   {storyInsight && <p>{storyInsight}</p>}
+                </div>
+              </details>
+            )}
+
+            {readingSpeed && readingSpeed.count > 0 && (
+              <details className="review-details">
+                <summary><BookOpen size={17} /><span>{readingSpeed.count} mục phụ đề có thể khó đọc kịp</span><ChevronDown size={16} /></summary>
+                <div className="detail-content translation-notes">
+                  <p>Ngưỡng tham khảo {VIETNAMESE_READING_SPEED} ký tự/giây.</p>
+                  <ul>
+                    {readingSpeed.examples.map(({ label, start, charactersPerSecond }, index) => (
+                      <li key={index}>Mục {label} · {start} · {charactersPerSecond.toLocaleString("vi-VN")} ký tự/giây</li>
+                    ))}
+                  </ul>
+                  {readingSpeed.count > readingSpeed.examples.length && (
+                    <p>Và {readingSpeed.count - readingSpeed.examples.length} mục khác.</p>
+                  )}
                 </div>
               </details>
             )}
