@@ -463,6 +463,7 @@ export function mergeDetectedHonorifics(
         original: det.original.trim(),
         mapped: det.mapped.trim(),
         type: det.type || "kinship",
+        note: typeof det.note === "string" ? det.note.trim() || undefined : undefined,
         source: "auto"
       });
     }

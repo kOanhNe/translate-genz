@@ -177,7 +177,9 @@ export function StoryMemorySheet({
     if (sheet === "people") {
       const previous = originalRow?.person;
       const aliases = normalizeAliases([...fifth.split(/[,，、]/), ...(previous && previous.original !== first ? [previous.original] : [])], first);
-      if ([first, second, ...aliases].some((value) => isBarePronoun(value) || isKinshipOrHonorificTerm(value))) {
+      const changedNames = [first, second].filter((value, index) =>
+        memoryKey(value) !== memoryKey(index === 0 ? previous?.original : previous?.mapped));
+      if (changedNames.some((value) => isBarePronoun(value) || isKinshipOrHonorificTerm(value))) {
         setDraftError("Từ xưng hô/thân tộc (cha, mẹ, daddy...) hoặc đại từ không lưu ở bảng Nhân vật.");
         return;
       }
@@ -406,8 +408,8 @@ export function StoryMemorySheet({
                     if (!person) return;
                     onMovePersonToHonorific(person);
                     setDraft(null);
-                    setNotice(`Đã chuyển “${person.mapped}” sang Bảng Xưng Hô / Danh xưng.`);
-                  }}>Chuyển sang xưng hô</button>
+                    setNotice(`Đã chuyển “${person.mapped}” sang Danh xưng.`);
+                  }}>Chuyển sang Danh xưng</button>
                 </div>
               )}
               <div className="profile-actions">

@@ -72,6 +72,11 @@ function isConfirmedCharacter(person: CharacterName): boolean {
     person.roleManuallyEdited === true || person.aliasesManuallyEdited === true || person.thirdPersonManuallyEdited === true;
 }
 
+export function isUnconfirmedHonorificCharacter(person: CharacterName): boolean {
+  return !isConfirmedCharacter(person) &&
+    (isKinshipOrHonorificTerm(person.original) || isKinshipOrHonorificTerm(person.mapped));
+}
+
 function inferItem(person: CharacterName): boolean {
   const role = memoryKey(person.role);
   if (/^(?:vật phẩm|pháp bảo|bảo vật|đan dược|vũ khí|binh khí|trang bị|phần thưởng|đạo cụ)(?:$|[\s:,(])/u.test(role)) return true;
@@ -117,7 +122,7 @@ export function moveCharacterToHonorific(
 
 function separateHonorifics(people: CharacterName[], honorificTerms: HonorificTerm[]) {
   const moved = people.filter((person) => person && memoryKey(person.original) &&
-    (isKinshipOrHonorificTerm(person.original) || isKinshipOrHonorificTerm(person.mapped)));
+    isUnconfirmedHonorificCharacter(person));
   if (!moved.length) return { people, honorificTerms };
   const excluded = new Set(moved);
   const converted: HonorificTerm[] = moved
@@ -215,13 +220,17 @@ function cleanDetection(
 
   function recordHonorific(item: HonorificTerm) {
     if (!inSource(item?.original) || isBarePronoun(item.original) || !includesVietnamesePhrase(translation, item.mapped)) return;
+    const known = resolveCharacter(knownCharacters, item.original);
+    if (known && isConfirmedCharacter(known)) return;
     const type = item.type === "third_person" || item.type === "honorific" ? item.type : "kinship";
     detectedHonorifics.push({ original: item.original.trim(), mapped: item.mapped.trim(), type, source: "auto" });
   }
 
   for (const item of Array.isArray(result.detectedCharacters) ? result.detectedCharacters : []) {
     if (!memoryKey(item?.original) || isBarePronoun(item.original)) continue;
-    if (isKinshipOrHonorificTerm(item.original) || isKinshipOrHonorificTerm(item.mapped)) {
+    const known = resolveCharacter(knownCharacters, item.original);
+    if (!(known && isConfirmedCharacter(known)) &&
+        (isKinshipOrHonorificTerm(item.original) || isKinshipOrHonorificTerm(item.mapped))) {
       recordHonorific({
         original: item.original,
         mapped: item.mapped,
@@ -229,8 +238,7 @@ function cleanDetection(
       });
       continue;
     }
-    if (isBarePronoun(item.mapped)) continue;
-    const known = resolveCharacter(knownCharacters, item.original);
+    if (!known && isBarePronoun(item.mapped)) continue;
     if (!known || !isConfirmedCharacter(known)) {
       if (termKeys.has(memoryKey(item.original))) continue;
       if (inSource(item.original) && includesVietnamesePhrase(translation, item.mapped) && inferItem(item)) {
@@ -332,8 +340,7 @@ export function createTranslationMemory(saved: TranslationMemory) {
     },
     prompt(segment?: string, surrounding = "") {
       const names = characters.filter((character) => memoryKey(character?.original) && memoryKey(character?.mapped) &&
-        !isBarePronoun(character.original) && !isKinshipOrHonorificTerm(character.original) &&
-        !isBarePronoun(character.mapped) && !isKinshipOrHonorificTerm(character.mapped));
+        (isConfirmedCharacter(character) || (!isBarePronoun(character.original) && !isBarePronoun(character.mapped))));
       const source = segment === undefined ? undefined : memoryKey(`${segment}\n${surrounding}`);
       const recent = new Set(recentCharacters.map(memoryKey));
       const selectedNames = names.length <= 12 || source === undefined ? names : names.filter((character) =>

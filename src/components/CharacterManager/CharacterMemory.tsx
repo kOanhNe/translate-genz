@@ -33,7 +33,6 @@ import {
   mergeDetectedHonorifics,
   mergeDetectedRelationships,
   isBarePronoun,
-  isKinshipOrHonorificTerm,
   memoryKey,
   deduplicateRelationships
 } from "../../types";
@@ -41,7 +40,10 @@ import { RelationshipMatrix } from "./RelationshipMatrix";
 import { UnifiedCharacterTable } from "./UnifiedCharacterTable";
 import { getStoriesBackup, normalizeStoryData, saveStoriesBackup } from "../../services/storage";
 import { StoryMemorySheet, type MemorySheet } from "./StoryMemorySheet";
-import { mergeStoryCharacterPairs, moveCharacterToHonorific, moveCharacterToStoryTerm, type CharacterMerge, type DetectedTranslationMemory } from "../../translationMemory";
+import {
+  isUnconfirmedHonorificCharacter, mergeStoryCharacterPairs, moveCharacterToHonorific, moveCharacterToStoryTerm,
+  type CharacterMerge, type DetectedTranslationMemory
+} from "../../translationMemory";
 
 type CharacterRecords = Pick<Story, "characters" | "characterRelationships" | "recentCharacters">;
 
@@ -135,21 +137,12 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   const [activeCategoryTab, setActiveCategoryTab] = useState<"honorifics" | "matrix" | "unified">("honorifics");
 
   // Move single character to honorifics
-  const handleMoveSingleCharToHonorific = (char: CharacterName) => {
-    const origTrim = char.original.trim();
-    const mappedTrim = (char.mapped || char.original).trim();
-    const newHon: HonorificTerm = {
-      original: origTrim,
-      mapped: mappedTrim,
-      type: "honorific",
-      source: char.source || "manual"
-    };
-    const currentHonors = activeStory?.honorificTerms || honorificTerms || [];
-    const mergedHonors = [...currentHonors.filter(h => h.original.toLowerCase() !== origTrim.toLowerCase()), newHon];
-    setStories(prev => prev.map(s => s.id === activeStoryId ? { ...s, honorificTerms: mergedHonors } : s));
-    if (setHonorificTerms) setHonorificTerms(mergedHonors);
-    handleRemoveCharacterName(char.original);
-    onAddApiLog("Danh Xưng", "MOVE", `Đã chuyển "${origTrim}" sang Bảng Xưng Hô`, "success");
+  const handleMoveSingleCharToHonorific = (person: CharacterName) => {
+    setStories((current) => current.map((story) =>
+      story.id === activeStoryId ? moveCharacterToHonorific(story, person) : story));
+    setActiveCategoryTab("honorifics");
+    setShowAdvancedTables(true);
+    onAddApiLog("Danh xưng", "MOVE", `Đã chuyển “${person.original}” sang Danh xưng.`, "success");
   };
 
   // Move single honorific to characters
@@ -218,9 +211,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
   };
 
   // Check if characterNames currently contains any kinship / honorific terms that should be separated
-  const kinshipInCharacters = characterNames.filter(
-    c => isKinshipOrHonorificTerm(c.original) || isKinshipOrHonorificTerm(c.mapped)
-  );
+  const kinshipInCharacters = characterNames.filter(isUnconfirmedHonorificCharacter);
 
   const handleMoveKinshipToHonorifics = () => {
     if (kinshipInCharacters.length === 0) return;
@@ -232,9 +223,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
       source: "manual"
     }));
 
-    const remainingChars = characterNames.filter(
-      c => !isKinshipOrHonorificTerm(c.original) && !isKinshipOrHonorificTerm(c.mapped)
-    );
+    const remainingChars = characterNames.filter((person) => !isUnconfirmedHonorificCharacter(person));
 
     const mergedHonors = mergeDetectedHonorifics(activeStory?.honorificTerms || [], convertedHonorifics);
 
@@ -461,10 +450,6 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
     setDetectedTerms([]);
   };
 
-  const handleRemoveCharacterName = (originalValue: string) => {
-    setCharacterNames((current) => current.filter((item) => item.original !== originalValue));
-  };
-
   const handleMergeCharacters = (merges: CharacterMerge[]) => {
     if (activeStory?.id !== activeStoryId) return 0;
     const mergedStory = mergeStoryCharacterPairs(activeStory, merges);
@@ -506,8 +491,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
         setPeople={setCharacterNames}
         onMovePersonToTerm={(person, kind) => setStories((current) => current.map((story) =>
           story.id === activeStoryId ? moveCharacterToStoryTerm(story, person, kind) : story))}
-        onMovePersonToHonorific={(person) => setStories((current) => current.map((story) =>
-          story.id === activeStoryId ? moveCharacterToHonorific(story, person) : story))}
+        onMovePersonToHonorific={handleMoveSingleCharToHonorific}
         setRelationships={setCharacterRelationships || ((action) => handleSaveRelationships(
           typeof action === "function" ? action(storyRelationships) : action
         ))}
@@ -865,7 +849,7 @@ export const CharacterMemory: React.FC<CharacterMemoryProps> = React.memo(({
         </div>}
       </details>
 
-      <details className="memory-fold" onToggle={(event) => setShowAdvancedTables(event.currentTarget.open)}>
+      <details className="memory-fold" open={showAdvancedTables} onToggle={(event) => setShowAdvancedTables(event.currentTarget.open)}>
         <summary><FileSpreadsheet size={17} /> <span>Danh xưng và bảng nâng cao</span> <ChevronDown size={16} /></summary>
         {showAdvancedTables && <div className="memory-fold-content space-y-4">
         <div className="space-y-3">

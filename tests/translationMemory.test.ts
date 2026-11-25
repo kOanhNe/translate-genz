@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTranslationMemory, mergeStoryCharacterPairs, moveCharacterToHonorific, moveCharacterToStoryTerm, separateStoryItems } from "../src/translationMemory";
+import { normalizeStoryData } from "../src/services/storage";
 import { detectMergeSuggestions, suggestedMerge } from "../src/characterDuplicateDetection";
 import { isKinshipOrHonorificTerm, mergeDetectedCharacters, mergeDetectedRelationships, resolveRelationshipCharacters } from "../src/types";
 import type { CharacterName, CharacterRelationship, Story } from "../src/types";
@@ -219,7 +220,7 @@ test("kinship terms like cha, me, daddy are routed to honorifics instead of char
     characters: [
       wan,
       { original: "Charlie", mapped: "Sếp Charlie", role: "Trưởng phòng" },
-      { original: "爹地", mapped: "Daddy", role: "Cha", source: "auto" },
+      { original: "爹地", mapped: "Daddy", role: "Cha", note: "Lời gọi thân mật", source: "auto" },
       { original: "妈妈", mapped: "Mẹ", role: "Mẹ", source: "auto" },
       { original: "某尊者", mapped: "Tôn giả", role: "Danh xưng" }
     ],
@@ -234,10 +235,41 @@ test("kinship terms like cha, me, daddy are routed to honorifics instead of char
     { original: "妈妈", mapped: "Mẹ", type: "kinship" }
   ]);
   assert.deepEqual(cleaned.characterRelationships, []);
+  assert.equal(cleaned.honorificTerms?.[0].note, "Lời gọi thân mật");
 
   const manualMoved = moveCharacterToHonorific(cleaned, cleaned.characters[2], "honorific");
   assert.deepEqual(manualMoved.characters.map(({ original }) => original), ["林晚", "Charlie"]);
   assert.equal(manualMoved.honorificTerms?.some((h) => h.original === "某尊者" && h.type === "honorific"), true);
+});
+
+test("reloading preserves confirmed character names that look like honorifics", () => {
+  const hero: CharacterName = {
+    original: "王凯", mapped: "King", aliases: ["阿凯"], thirdPerson: "anh ấy", note: "Biệt hiệu đã chốt", source: "manual"
+  };
+  const story: Story = {
+    id: "confirmed", name: "Truyện", genre: "modern", pronoun: "auto", customPronoun: "",
+    characters: [hero, wan], recentCharacters: [hero.original],
+    characterRelationships: [
+      { id: "r1", personA: "King", personB: "Lâm Vãn", aToB: "tôi - cậu", bToA: "tớ - anh", source: "manual" }
+    ]
+  };
+  const [loaded] = normalizeStoryData([story]);
+  assert.deepEqual(loaded.characters[0], hero);
+  assert.deepEqual(loaded.recentCharacters, [hero.original]);
+  assert.equal(loaded.characterRelationships?.[0].personAOriginal, hero.original);
+  assert.equal(loaded.characterRelationships?.[0].bToA, "tớ - anh");
+  assert.deepEqual(loaded.honorificTerms || [], []);
+
+  const memory = createTranslationMemory({
+    characterNames: loaded.characters, honorificTerms: loaded.honorificTerms || [],
+    characterRelationships: loaded.characterRelationships || []
+  });
+  memory.learn({
+    detectedCharacters: [{ original: "王凯", mapped: "Sếp" }],
+    detectedHonorifics: [{ original: "王凯", mapped: "Sếp", type: "honorific" }]
+  }, "王凯向林晚打招呼。", "Sếp chào Lâm Vãn.");
+  assert.deepEqual(memory.detected.detectedHonorifics, []);
+  assert.match(memory.prompt("阿凯笑了。"), /"mapped":"King"/);
 });
 
 test("duplicate character detection catches nicknames, titles, diacritics and avoids false positives", () => {
