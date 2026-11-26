@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import dotenv from "dotenv";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 import { CHINESE_IDIOMS } from "./src/idiomData.ts";
@@ -12,8 +12,8 @@ import crypto from "crypto";
 import { createTranslationMemory } from "./src/translationMemory.ts";
 import { RECENT_VIETNAMESE_TRENDS } from "./src/recentVietnameseTrends.ts";
 import {
-  chineseGrammarHints, getReviewChanges, isCopiedChinese, readReviewedSubtitles, readReviewedText, readTranslationJson,
-  REVIEW_INSTRUCTIONS, STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ReviewDecision, type ModelTranslationOutput
+  chineseGrammarHints, isCopiedChinese, readTranslationJson,
+  STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ModelTranslationOutput
 } from "./src/translationReview.ts";
 import { allowsTrends, contentToneInstruction, groundedSlang, isPeriodSetting, trendPassages, trendToneInstruction } from "./src/translationTone.ts";
 import { planSubtitleChunks, preservesSubtitleLine, readSubtitle, SUBTITLE_TIMELINE, subtitleChunkInput } from "./src/subtitles.ts";
@@ -24,7 +24,6 @@ import {
   EmotionalIntensity,
   StyleType,
   type TranslateResponse,
-  type TranslationChange,
   STORY_TERM_KINDS
 } from "./src/types.ts";
 import { setGlobalDispatcher, Agent } from "undici";
@@ -116,7 +115,6 @@ function getGeminiSDK(): GoogleGenAI {
 }
 
 const ENV_MODEL = process.env.GEMINI_MODEL?.trim();
-const ENV_REVIEW_MODEL = process.env.GEMINI_REVIEW_MODEL?.trim();
 const DEFAULT_GEMINI_MODEL = ENV_MODEL || "gemini-4-hydrogen";
 
 const BASE_FALLBACKS = [
@@ -130,6 +128,9 @@ function normalizeModelParams<T extends { model?: string; config?: Record<string
   const model = params.model || DEFAULT_GEMINI_MODEL;
   if (!params.config || !model.startsWith("gemini-4-")) return { ...params, model };
   const { temperature: _t, topP: _p, topK: _k, candidateCount: _c, ...restConfig } = params.config;
+  if (!restConfig.thinkingConfig) {
+    restConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+  }
   return { ...params, model, config: restConfig };
 }
 
@@ -1181,12 +1182,10 @@ app.post("/api/translate", async (req, res) => {
       enableTtsEmotionTags = true,
       enableStoryNarration = false,
       includeInsights = true,
-      updateStoryMemory = true,
-      reviewTranslation = true
+      updateStoryMemory = true
     } = req.body;
 
     const isChineseToVietnamese = sourceLang === "zh" && targetLang === "vi";
-    const shouldReview = isChineseToVietnamese && reviewTranslation !== false;
     const dynamicTemp = allowsTrends(style) ? 0.65 : 0.3;
 
     if (!text || typeof text !== "string" || !text.trim()) {
@@ -1213,7 +1212,7 @@ app.post("/api/translate", async (req, res) => {
       honorificTerms, characterRelationships, glossary, recentCharacters, fullContext, storySummary,
       storyName, isSubtitle, isLongText, hasTimeOrSubtitle, humanMode, trendIntensity,
       emotionalIntensity, contentSafetyMode, enableTtsEmotionTags, enableStoryNarration,
-      includeInsights, updateStoryMemory, shouldReview
+      includeInsights, updateStoryMemory
     })).digest("hex");
 
     const cached = translationCache.get(cacheKey);
@@ -1322,108 +1321,10 @@ app.post("/api/translate", async (req, res) => {
       trendGuideFor(segment) +
       memory.prompt(segment, `${neighboringText}\n${typeof storySummary === "string" ? storySummary.slice(-500) : ""}`);
 
-    let incompleteReview = false;
-    let revisedTranslation = false;
-    const reviewChanges: TranslationChange[] = [];
-
-    function recordReviewChanges(changes: TranslationChange[]) {
-      reviewChanges.push(...changes.slice(0, Math.max(0, 8 - reviewChanges.length)));
-    }
-
-    async function runReview(payload: object, source: string, surrounding = "", subtitle = false) {
-      const format = subtitle
-        ? "\nSoát từng câu trọn ý. Đọc continuations để hiểu chỗ một câu vắt qua nhiều dòng hoặc mốc. Nếu phải dời một vế, sửa các id liên quan cùng lượt để giữ đủ ý, đúng thứ tự và tránh lặp. Chỉ trả replacements cho dòng cần sửa. Mỗi bản thay thế nằm trên một dòng, đúng id ban đầu."
-        : "\nNếu cần sửa, trả revisedText đầy đủ của đoạn hiện tại và giữ các đoạn xuống hàng. Có thể trả tối đa 3 changes gồm trích đoạn source, before, after. Chép đúng nguyên văn từng trích đoạn từ nguồn, bản nháp và bản sửa để đối chiếu.";
-      const revisionFields = subtitle ? {
-        replacements: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: { id: { type: Type.INTEGER }, translatedText: { type: Type.STRING } },
-            required: ["id", "translatedText"]
-          }
-        }
-      } : {
-        revisedText: { type: Type.STRING },
-        changes: {
-          type: Type.ARRAY,
-          maxItems: 3,
-          items: {
-            type: Type.OBJECT,
-            properties: { source: { type: Type.STRING }, before: { type: Type.STRING }, after: { type: Type.STRING } },
-            required: ["source", "before", "after"]
-          }
-        }
-      };
-      const reviewSystemInstruction = REVIEW_INSTRUCTIONS + format +
-        (editStoryProse && !subtitle ? "\n\n" + STORY_PROSE_INSTRUCTIONS : "") +
-        trendToneInstruction(style, trendIntensity, novelGenre) + contentToneInstruction(contentSafetyMode) + trendGuideFor(source) +
-        (enableStoryNarration && !subtitle ? "\nGiữ lời mở hoặc kết đã được yêu cầu ở đầu hoặc cuối đoạn." : "") +
-        memory.prompt(source, surrounding);
-      const reviewModels = [getHealthyModel(ENV_REVIEW_MODEL), ...FALLBACK_MODEL_SEQUENCE]
-        .filter((model, index, list) => Boolean(model) && list.indexOf(model) === index)
-        .slice(0, 2);
-
-      for (let attempt = 0; attempt < reviewModels.length; attempt++) {
-        const model = reviewModels[attempt];
-        try {
-          const response = await ai.models.generateContent(normalizeModelParams({
-            model,
-            contents: JSON.stringify(payload),
-            config: {
-              abortSignal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]),
-              httpOptions: { retryOptions: { attempts: 1 } },
-              systemInstruction: reviewSystemInstruction,
-              temperature: allowsTrends(style) ? 0.35 : 0.2,
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: { accepted: { type: Type.BOOLEAN }, invalidateMemory: { type: Type.BOOLEAN }, ...revisionFields },
-                required: ["accepted"]
-              }
-            }
-          }));
-          signal.throwIfAborted();
-          return readTranslationJson<ReviewDecision>(response);
-        } catch (error) {
-          signal.throwIfAborted();
-          const isTimeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-          if (attempt < reviewModels.length - 1) {
-            console.warn(`Soát bản dịch trên ${model} thất bại (${isTimeout ? "quá thời gian" : (error instanceof Error ? error.name : "lỗi phản hồi")}), chuyển sang ${reviewModels[attempt + 1]}...`);
-            continue;
-          }
-          console.warn("Bỏ qua bước soát tự động (giữ bản dịch chính):", isTimeout ? "Quá thời gian phản hồi" : (error instanceof Error ? error.message : "Lỗi phản hồi"));
-          return undefined;
-        }
-      }
-      return undefined;
-    }
-
-    function invalidateDraftMemory(result: ModelTranslationOutput) {
-      delete result.detectedRelationships;
-      delete result.plotSummaryUpdate;
-      delete result.storyInsight;
-    }
-
-    async function reviewTextResult(result: ModelTranslationOutput, source: string, before = "", after = "", priorTranslation = "") {
-      const draft = typeof result.translatedText === "string" ? result.translatedText.trim() : "";
-      if (!draft) throw new TranslationOutputError("Gemini trả bản dịch trống. Hãy thử lại.");
-      result.translatedText = draft;
-      if (shouldReview) {
-        const audit = await runReview({ source, draft, before, after, priorTranslation }, source, `${before}\n${after}`);
-        const revised = audit && readReviewedText(audit, source, draft);
-        if (!revised) {
-          incompleteReview = true;
-          invalidateDraftMemory(result);
-        }
-        if (revised && revised !== draft) {
-          recordReviewChanges(getReviewChanges(audit, source, draft, revised));
-          result.translatedText = revised;
-          revisedTranslation = true;
-          if (audit.invalidateMemory === true) invalidateDraftMemory(result);
-          delete result.explanation;
-        }
-      }
+    function validateTextResult(result: ModelTranslationOutput, source: string) {
+      const translated = typeof result.translatedText === "string" ? result.translatedText.trim() : "";
+      if (!translated) throw new TranslationOutputError("Gemini trả bản dịch trống. Hãy thử lại.");
+      result.translatedText = translated;
       if (isChineseToVietnamese && isCopiedChinese(source, result.translatedText)) {
         throw new TranslationOutputError("Gemini trả lại đoạn tiếng Trung chưa dịch. Hãy thử lại.");
       }
@@ -1521,31 +1422,11 @@ app.post("/api/translate", async (req, res) => {
             return res.status(502).json({ error: `Gemini trả thiếu lời thoại ở phần ${i + 1}/${totalChunks}. Hãy thử dịch lại.` });
           }
 
-          const reviewLines = prompt.lines.map(({ text: source, ...line }) => ({ ...line, source, draft: resMap.get(line.id)! }));
-          if (shouldReview) {
-            const audit = await runReview({
-              lines: reviewLines, continuations: prompt.continuations, before: prevPairs, after: nextSrc
-            }, chunkSource, surrounding, true);
-            const revised = audit && readReviewedSubtitles(audit, reviewLines);
-            if (!revised) {
-              incompleteReview = true;
-              invalidateDraftMemory(chunkResult);
-            }
-            if (revised && reviewLines.some((line) => revised.get(line.id) !== line.draft)) {
-              recordReviewChanges(reviewLines.flatMap((line) => {
-                const after = revised.get(line.id)!;
-                return after === line.draft ? [] : getReviewChanges(audit, line.source, line.draft, after);
-              }));
-              resMap = revised;
-              revisedTranslation = true;
-              if (audit.invalidateMemory === true) invalidateDraftMemory(chunkResult);
-              delete chunkResult.explanation;
-            }
-          }
-          if (reviewLines.some((line) => !preservesSubtitleLine(line.source, resMap.get(line.id)!))) {
+          const translatedLines = prompt.lines.map(({ text: source, ...line }) => ({ ...line, source }));
+          if (translatedLines.some((line) => !preservesSubtitleLine(line.source, resMap.get(line.id)!))) {
             throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} có dòng bị đổi định dạng. Hãy thử dịch lại.`);
           }
-          if (isChineseToVietnamese && reviewLines.some((line) => isCopiedChinese(line.source, resMap.get(line.id)!))) {
+          if (isChineseToVietnamese && translatedLines.some((line) => isCopiedChinese(line.source, resMap.get(line.id)!))) {
             throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} còn lời thoại tiếng Trung chưa dịch. Hãy thử lại.`);
           }
 
@@ -1554,7 +1435,7 @@ app.post("/api/translate", async (req, res) => {
             src: line.text,
             tgt: resMap.get(chunkLines.length - Math.min(4, chunkLines.length) + index)!
           }));
-          memory.learn(chunkResult, chunkSource, reviewLines.map(({ id }) => resMap.get(id)!).join("\n"));
+          memory.learn(chunkResult, chunkSource, translatedLines.map(({ id }) => resMap.get(id)!).join("\n"));
           results.push(chunkResult);
         }
 
@@ -1635,8 +1516,7 @@ app.post("/api/translate", async (req, res) => {
             }
           });
 
-          const chunkResult = await reviewTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal,
-            previousContext, followingContext, prevTranslatedTail);
+          const chunkResult = validateTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal);
           memory.learn(chunkResult, chunkTextVal, chunkResult.translatedText);
           results.push({ chunkResult });
         }
@@ -1693,7 +1573,7 @@ app.post("/api/translate", async (req, res) => {
         }
       });
 
-      const result = await reviewTextResult(readTranslationJson<ModelTranslationOutput>(response), text);
+      const result = validateTextResult(readTranslationJson<ModelTranslationOutput>(response), text);
       finalTranslatedText = result.translatedText || "";
       finalExplanation = result.explanation || "";
       if (typeof finalTranslatedText === "string") memory.learn(result, text, finalTranslatedText);
@@ -1716,12 +1596,10 @@ app.post("/api/translate", async (req, res) => {
       translatedText: finalTranslatedText,
       explanation: finalExplanation,
       ...memory.detected,
-      reviewStatus: shouldReview ? (incompleteReview ? "incomplete" : revisedTranslation ? "revised" : "checked") : undefined,
-      reviewChanges: reviewChanges.length ? reviewChanges : undefined,
       storyInsight: finalStoryInsight || "",
       plotSummaryUpdate: finalPlotSummaryUpdate || ""
     };
-    if (!incompleteReview) cacheTranslation(cacheKey, result);
+    cacheTranslation(cacheKey, result);
     res.json(result);
 
   } catch (error: any) {

@@ -46,21 +46,6 @@ export default function App() {
   const [sourceText, setSourceText] = useState("");
   const [translationStyle, setTranslationStyle] = useState<StyleType>("genz");
   const [includeInsights, setIncludeInsights] = useState(false);
-  const [reviewTranslation, setReviewTranslation] = useState(() => {
-    try {
-      return localStorage.getItem("reviewTranslation") !== "false";
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("reviewTranslation", String(reviewTranslation));
-    } catch (error) {
-      console.warn("Không lưu được tùy chọn soát bản dịch", error);
-    }
-  }, [reviewTranslation]);
   const [activeTab, setActiveTab] = useState<"translate" | "memory">("translate");
   const [showApiMonitor, setShowApiMonitor] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
@@ -369,8 +354,6 @@ export default function App() {
   // --- Translation Custom Hook ---
   const {
     translatedText,
-    reviewStatus,
-    reviewChanges,
     setTranslatedText,
     translationExplanation,
     setTranslationExplanation,
@@ -396,7 +379,6 @@ export default function App() {
   } = useGeminiTranslation({
     sourceText,
     includeInsights,
-    reviewTranslation,
     updateStoryMemory: activeStory?.autoUpdateMemory !== false,
     translationStyle,
     novelGenre,
@@ -496,10 +478,6 @@ export default function App() {
             onRetryStorySave={() => setStorySaveAttempt((attempt) => attempt + 1)}
             includeInsights={includeInsights}
             setIncludeInsights={setIncludeInsights}
-            reviewTranslation={reviewTranslation}
-            setReviewTranslation={setReviewTranslation}
-            reviewStatus={reviewStatus}
-            reviewChanges={reviewChanges}
             sourceText={sourceText}
             setSourceText={setSourceText}
             translationStyle={translationStyle}

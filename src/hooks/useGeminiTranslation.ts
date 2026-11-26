@@ -15,7 +15,6 @@ import type { DetectedTranslationMemory } from "../translationMemory";
 export interface UseGeminiTranslationParams {
   sourceText: string;
   includeInsights: boolean;
-  reviewTranslation: boolean;
   updateStoryMemory: boolean;
   translationStyle: StyleType;
   novelGenre: "none" | "auto" | "modern" | "ancient" | "beast" | "abo" | "nien_dai";
@@ -42,7 +41,6 @@ export interface UseGeminiTranslationParams {
 export function useGeminiTranslation({
   sourceText,
   includeInsights,
-  reviewTranslation,
   updateStoryMemory,
   translationStyle,
   novelGenre,
@@ -66,8 +64,6 @@ export function useGeminiTranslation({
   onAddApiLog
 }: UseGeminiTranslationParams) {
   const [translatedText, setTranslatedText] = useState("");
-  const [reviewStatus, setReviewStatus] = useState<TranslateResponse["reviewStatus"]>();
-  const [reviewChanges, setReviewChanges] = useState<NonNullable<TranslateResponse["reviewChanges"]>>([]);
   const [translationExplanation, setTranslationExplanation] = useState("");
   const [storyInsight, setStoryInsight] = useState("");
   const [translateLoading, setTranslateLoading] = useState(false);
@@ -168,7 +164,6 @@ export function useGeminiTranslation({
           sourceLang: "zh",
           targetLang: "vi",
           includeInsights,
-          reviewTranslation,
           updateStoryMemory,
           style: translationStyle,
           novelGenre,
@@ -234,8 +229,6 @@ export function useGeminiTranslation({
       if (data.status === "success") {
         logApi("/api/translate", 200, data.cached ? "Dùng lại bản dịch đã có" : "Đã dịch sang tiếng Việt", "success");
         setTranslatedText(data.translatedText);
-        setReviewStatus(data.reviewStatus);
-        setReviewChanges(Array.isArray(data.reviewChanges) ? data.reviewChanges : []);
         setTranslationExplanation(data.explanation);
 
         if (data.storyInsight) {
@@ -313,7 +306,6 @@ export function useGeminiTranslation({
   }, [
     sourceText,
     includeInsights,
-    reviewTranslation,
     updateStoryMemory,
     translationStyle,
     novelGenre,
@@ -369,8 +361,6 @@ export function useGeminiTranslation({
 
   return {
     translatedText,
-    reviewStatus,
-    reviewChanges,
     setTranslatedText,
     translationExplanation,
     setTranslationExplanation,

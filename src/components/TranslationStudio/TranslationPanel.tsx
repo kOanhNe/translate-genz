@@ -6,7 +6,7 @@ import {
 import { STORY_NARRATION_PRESETS, TTS_EMOTION_TAGS, ZH_VI_NATURAL_TRANSLATION_GUIDE } from "../../data";
 import { allowsTrends } from "../../translationTone";
 import { readSubtitle, SUBTITLE_TIMELINE, subtitleReadability, VIETNAMESE_READING_SPEED } from "../../subtitles";
-import type { ContentSafetyMode, EmotionalIntensity, StyleType, TranslateResponse, TrendIntensity } from "../../types";
+import type { ContentSafetyMode, EmotionalIntensity, StyleType, TrendIntensity } from "../../types";
 import type { CharacterMemoryProps } from "../CharacterManager/CharacterMemory";
 import type { MemorySheet } from "../CharacterManager/StoryMemorySheet";
 import { StoryProfilesDialog, type StorySaveStatus } from "../CharacterManager/StoryProfilesDialog";
@@ -44,10 +44,6 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
   onImmediateRetry: () => void;
   includeInsights: boolean;
   setIncludeInsights: (include: boolean) => void;
-  reviewTranslation: boolean;
-  setReviewTranslation: (enabled: boolean) => void;
-  reviewStatus?: TranslateResponse["reviewStatus"];
-  reviewChanges: NonNullable<TranslateResponse["reviewChanges"]>;
   humanMode: boolean;
   setHumanMode: (mode: boolean) => void;
   trendIntensity: TrendIntensity;
@@ -68,7 +64,6 @@ export function TranslationPanel({
   translatedText, setTranslatedText, translationExplanation, setTranslationExplanation, storyInsight, setStoryInsight,
   translateLoading, translateError, setTranslateError, isQuotaExhausted, retryCountdown,
   onTranslate, onStopTranslate, onImmediateRetry, includeInsights, setIncludeInsights,
-  reviewTranslation, setReviewTranslation, reviewStatus, reviewChanges,
   humanMode, setHumanMode, trendIntensity, setTrendIntensity, emotionalIntensity, setEmotionalIntensity,
   contentSafetyMode, setContentSafetyMode, enableTtsEmotionTags, setEnableTtsEmotionTags, enableStoryNarration,
   setEnableStoryNarration, sourceTextareaRef, ...memory
@@ -86,9 +81,6 @@ export function TranslationPanel({
   const detectedCount = memory.detectedCharacters.length + (memory.detectedHonorifics?.length || 0) +
     (memory.detectedRelationships?.length || 0) + memory.detectedTerms.length;
   const hasAnalysis = Boolean(translationExplanation || storyInsight);
-  const qualityNotice = translatedText && reviewStatus === "incomplete"
-    ? "Chưa đối chiếu được hết với bản gốc. Kết quả còn phần bản nháp."
-    : "";
   const readingSpeed = useMemo(() => SUBTITLE_TIMELINE.test(translatedText)
     ? subtitleReadability(readSubtitle(translatedText).cues)
     : undefined, [translatedText]);
@@ -299,9 +291,9 @@ export function TranslationPanel({
                 ) : <kbd>{translateLoading ? "Esc" : "Ctrl + Enter"}</kbd>}
               </div>
             </div>
-            {(translateError || clipboardStatus || qualityNotice) && (
+            {(translateError || clipboardStatus) && (
               <div className="editor-message" role={translateError ? "alert" : "status"}>
-                {translateError || clipboardStatus || qualityNotice}
+                {translateError || clipboardStatus}
                 {translateError && sourceHasText && !translateLoading && (
                   <button type="button" className="quiet-button" onClick={onImmediateRetry}><RotateCcw size={14} /> Thử lại</button>
                 )}
@@ -315,7 +307,6 @@ export function TranslationPanel({
               {advancedOpen && (
                 <fieldset className="detail-content option-grid" disabled={translateLoading}>
                   <label><input type="checkbox" checked={includeInsights} onChange={(event) => setIncludeInsights(event.target.checked)} /> Thêm giải thích và bài học</label>
-                  <label><input type="checkbox" checked={reviewTranslation} onChange={(event) => setReviewTranslation(event.target.checked)} /> Soát nghĩa và biên tập câu</label>
                   <label><input type="checkbox" checked={enableTtsEmotionTags} onChange={(event) => setEnableTtsEmotionTags(event.target.checked)} /> Thẻ cảm xúc cho giọng đọc</label>
                   <label><input type="checkbox" checked={enableStoryNarration} onChange={(event) => setEnableStoryNarration(event.target.checked)} /> Thêm lời mở và kết truyện</label>
                   <label><input type="checkbox" checked={humanMode} onChange={(event) => setHumanMode(event.target.checked)} /> Tăng khẩu ngữ khi dịch Gen Z</label>
@@ -390,23 +381,6 @@ export function TranslationPanel({
                     <p>Và {readingSpeed.count - readingSpeed.examples.length} mục khác.</p>
                   )}
                 </div>
-              </details>
-            )}
-
-            {!!translatedText && !!reviewChanges.length && (
-              <details className="review-details">
-                <summary><BookOpen size={17} /><span>Đối chiếu những chỗ đã sửa</span><ChevronDown size={16} /></summary>
-                <ol className="detail-content review-examples">
-                  {reviewChanges.map((change, index) => (
-                    <li key={index}>
-                      <p lang="zh">{change.source}</p>
-                      <dl>
-                        <div><dt>Bản nháp</dt><dd>{change.before}</dd></div>
-                        <div><dt>Bản đã sửa</dt><dd>{change.after}</dd></div>
-                      </dl>
-                    </li>
-                  ))}
-                </ol>
               </details>
             )}
           </div>
