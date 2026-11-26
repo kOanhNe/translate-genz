@@ -758,7 +758,7 @@ function analyzeTranslationContext(sampleText: string) {
     speechActs.push("ngượng_ngùng", "cầu_thoát");
   }
 
-  if (/(阴阳怪气|可真行|厉害啊|酸|嘲笑|讽刺|sarcastic|ironic|yeah right|good job|smooth|mỉa mai|cà khịa|châm biếm|được lắm|khéo thật)/i.test(textLower)) {
+  if (/(阴阳怪气|可真行|真有你的|厉害啊|酸|嘲笑|讽刺|别闹|少废话|省省吧|得了吧|厚颜无耻|不要脸|双标|绿茶|白莲花|装无辜|凭什么|笑死|sarcastic|ironic|yeah right|good job|smooth|mỉa mai|cà khịa|châm biếm|được lắm|khéo thật)/i.test(textLower)) {
     emotions.push("sarcasm", "mockery");
     speechActs.push("cà_khịa", "bóc_phốt");
   }
@@ -941,18 +941,18 @@ function trendHints(sampleText: string, style: StyleType, novelGenre: string | u
   const passages = trendPassages(sampleText);
   if (!passages.length) return "";
   const periodSetting = isPeriodSetting(novelGenre);
-  const limit = trendIntensity === "light" ? 2 : trendIntensity === "bold" ? 6 : 4;
+  const limit = trendIntensity === "light" ? 3 : trendIntensity === "bold" ? 8 : 6;
   const direct = groundedSlang(passages, periodSetting);
   const trends = selectRelevantTrends(passages.join("\n"), style, periodSetting, limit);
   const catalog = trends.map((trend) => `${trend.term} — ${trend.vietnameseMeaning}${
     trend.zhCue && trend.exampleProfessional && trend.exampleGenz
       ? ` (Ví dụ chuyển giọng: “${trend.exampleProfessional}” → “${trend.exampleGenz}”)` : ""
   }`);
-  const directLimit = trends[0]?.zhCue ? limit - 1 : limit;
+  const directLimit = trends[0]?.zhCue ? Math.max(limit - 2, 2) : limit;
   const suggestions = [...direct.slice(0, directLimit), ...catalog].slice(0, limit);
   if (!suggestions.length) return "";
   return `\n[SLANG GEN Z VIỆT NAM & CÂU TREND PHÙ HỢP VỚI ĐOẠN NÀY]
-Dùng gợi ý trúng nghĩa và sắc thái ở đúng câu. Với ví dụ chuyển giọng, học cách đặt điểm rơi. Giữ sự việc, người nói, đối tượng, số lượng và thời lượng của nguồn. Không đưa các chi tiết chỉ xuất hiện trong ví dụ vào bản dịch.
+Ưu tiên tận dụng các slang Gen Z, cụm châm biếm và lối nói dí dỏm dưới đây khi trúng ý và sắc thái của câu (có thể biến tấu mượt theo vai vế và nhịp thoại). Học cách đặt điểm rơi mặn mòi từ ví dụ chuyển giọng, nhưng giữ đúng sự việc, người nói, đối tượng, số lượng và thời lượng của bản gốc. Không chép các chi tiết chỉ có trong ví dụ vào bản dịch.
 ${suggestions.map((suggestion) => "- " + suggestion).join("\n")}\n`;
 }
 
@@ -992,7 +992,14 @@ function buildTranslationStyleInstruction(params: {
   } else if (style === "daily") {
     styleInstruction = "Dịch sang tiếng Việt tự nhiên, dễ đọc theo đúng mức độ trang trọng và cảm xúc của nguyên tác.";
   } else if (style === "genz" || style === "cheeky_serious") {
-    styleInstruction = "Dịch theo nhịp lời thoại tự nhiên của người Việt. Làm rõ ý hài, mỉa mai hoặc châm biếm vốn có. Giữ nguyên thái độ, cách xưng hô và thời đại.";
+    const isModernGenZ = (trendIntensity ?? "bold") !== "off" && !isPeriodSetting(novelGenre);
+    styleInstruction = isModernGenZ
+      ? "Bạn là biên kịch và dịch giả Gen Z Việt Nam cực kỳ mặn mòi, sắc sảo và bắt trend nhanh. Nhiệm vụ của bạn là chuyển ngữ chuẩn xác nhưng phải THỔI HỒN Gen Z Việt Nam vào từng câu thoại, phản ứng và dòng suy nghĩ phù hợp: ưu tiên lối dịch châm biếm sâu cay, cà khịa có duyên, xéo xắt, dí dỏm và chủ động dùng nhiều từ lóng (slang) Gen Z Việt Nam thịnh hành mỗi khi tình huống khớp (như mỉa mai, gạt lời, bất lực, sốc, quê độ, hóng drama, khoe khoang, lật mặt, than thở hay khen ngợi). Tránh dịch phẳng lì, khô khan như sách giáo khoa. Luôn giữ đúng ý gốc, vai vế xưng hô và tôn trọng các cảnh bi thương/nghiêm túc.\n" +
+        "Ví dụ chuyển giọng chuẩn Gen Z Việt:\n" +
+        "- “别闹了，这事你说了不算。” → “Bớt giỡn đi, chuyện này đâu tới lượt bạn chốt đơn.”\n" +
+        "- “你可真行啊，每次都把锅甩给我。” → “Đỉnh thật sự đấy, lần nào cũng đẩy hết cái nồi sang cho tôi gánh.”\n" +
+        "- “他听完直接傻眼了。” → “Nghe xong là anh ta xịt keo cứng ngắc luôn.”"
+      : "Bạn là biên kịch và dịch giả tiếng Việt cực kỳ duyên dáng, sắc sảo và giàu chất châm biếm. Dịch theo nhịp lời thoại tự nhiên, làm bật lên nét hài hước, mỉa mai sâu cay, cà khịa có duyên và câu chốt dí dỏm hợp thời đại, vai vế và cách xưng hô của nguyên tác.";
   } else if (style === "genz_us") {
     styleInstruction = "Chuyển nghĩa và sắc thái của cách nói Anh-Mỹ sang tiếng Việt tự nhiên. Giữ độ thân mật, tự tin, hài hước hoặc mỉa mai của người nói.";
   }
@@ -1066,7 +1073,7 @@ function buildTranslationStyleInstruction(params: {
   }
 
   if (humanMode && targetLang === "vi" && (style === "genz" || style === "cheeky_serious")) {
-    instructions += "\n[NHỊP KHẨU NGỮ] Viết lời thoại gọn và nói lên thành tiếng được. Dùng trợ từ hợp vai vế. Giữ điểm rơi của câu đáp, các dấu ngắt có ý nghĩa và mức độ thân mật trong nguyên tác. Với phụ đề, giữ từng dòng.\n";
+    instructions += "\n[NHỊP KHẨU NGỮ GEN Z VIỆT NAM] Viết lời thoại sắc nét, mặn mòi và nói lên thành tiếng là thấy ngay thái độ. Chủ động dùng trợ từ khẩu ngữ hợp vai vế (như 'á', 'đấy', 'giùm', 'luôn á', 'trời ơi', 'chứ bộ', 'quá trời'), lối đáp trả gọn gắt, điểm rơi châm biếm dí dỏm và giữ các dấu ngắt có ý nghĩa. Tránh tuyệt đối câu thoại cứng nhắc kiểu văn viết. Với phụ đề, giữ từng dòng.\n";
   }
 
   if (targetLang === "vi") {
@@ -1186,7 +1193,7 @@ app.post("/api/translate", async (req, res) => {
     } = req.body;
 
     const isChineseToVietnamese = sourceLang === "zh" && targetLang === "vi";
-    const dynamicTemp = allowsTrends(style) ? 0.65 : 0.3;
+    const dynamicTemp = allowsTrends(style) ? 0.72 : 0.3;
 
     if (!text || typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ error: "Văn bản không được để trống" });
