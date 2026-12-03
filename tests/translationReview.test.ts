@@ -5,7 +5,8 @@ import {
 } from "../src/translationReview";
 import { chineseVietnameseQuality } from "./fixtures/chineseVietnameseQuality";
 import { contentToneInstruction, groundedSlang, trendPassages, trendToneInstruction } from "../src/translationTone";
-import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkInput, subtitleReadability } from "../src/subtitles";
+import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkInput, subtitleDialogue, subtitleReadability } from "../src/subtitles";
+import { ApiResponseFormatError, parseJsonResponse } from "../src/utils/safeJson";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -157,6 +158,8 @@ test("detects even a single leftover Chinese or obfuscated Hangul character in V
   assert.deepEqual(findResidualHan("Ngày mai 놖 đưa anh ấy đi."), ["놖"]);
   assert.equal(hasResidualHan("Cô đẹp thật sự. Làn da trắng đến mức trong suốt."), false);
   assert.equal(hasResidualHan("Tấm bia khắc chữ 道 cổ.", ["道"]), false);
+  assert.deepEqual(findResidualHan(subtitleDialogue("<v 王凯>Da trắng đến mức透 quang.</v>")), ["透"]);
+  assert.equal(hasResidualHan(subtitleDialogue("<v 王凯>Da trắng đến mức trong suốt.</v>")), false);
 });
 
 test("injects natural Vietnamese anti-calque hints for opaque Chinese compound terms like 黑戶", () => {
@@ -164,5 +167,15 @@ test("injects natural Vietnamese anti-calque hints for opaque Chinese compound t
   assert.match(hints, /không có thân phận hợp pháp/);
   assert.match(hints, /KHÔNG dịch 'hộ đen'/);
   assert.equal(chineseNaturalTermHints("今天天气不错。"), "");
+});
+
+test("only accepts JSON objects from the API and keeps gateway errors retryable", async () => {
+  for (const value of ["null", "[]", "42", '"kết quả"']) {
+    await assert.rejects(parseJsonResponse(new Response(value, { status: 200 })),
+      (error) => error instanceof ApiResponseFormatError && !error.retryable);
+  }
+  await assert.rejects(parseJsonResponse(new Response("<!doctype html><html></html>", { status: 503 })),
+    (error) => error instanceof ApiResponseFormatError && error.retryable && error.status === 503);
+  assert.deepEqual(await parseJsonResponse(new Response('{"status":"success"}')), { status: "success" });
 });
 

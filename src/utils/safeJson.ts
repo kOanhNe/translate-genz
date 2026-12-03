@@ -12,7 +12,7 @@ export class ApiResponseFormatError extends Error {
   }
 }
 
-export async function parseJsonResponse<T = any>(response: Response): Promise<T> {
+export async function parseJsonResponse<T extends object = Record<string, unknown>>(response: Response): Promise<T> {
   const rawText = await response.text();
   const trimmed = rawText.trim();
   const contentType = (response.headers.get("content-type") || "").toLowerCase();
@@ -47,14 +47,16 @@ export async function parseJsonResponse<T = any>(response: Response): Promise<T>
   }
 
   try {
-    return JSON.parse(trimmed) as T;
+    const data: unknown = JSON.parse(trimmed);
+    if (data && typeof data === "object" && !Array.isArray(data)) return data as T;
   } catch {
-    const retryable = response.status >= 500 || response.status === 429;
-    throw new ApiResponseFormatError(
-      retryable
-        ? `Máy chủ phản hồi gián đoạn (HTTP ${response.status}). Đang tự động thử lại...`
-        : `Không đọc được dữ liệu phản hồi từ máy chủ (HTTP ${response.status}). Vui lòng thử lại.`,
-      { status: response.status, retryable, retryAfter: retryable ? 4 : undefined }
-    );
+    // Handled with other invalid API responses below.
   }
+  const retryable = response.status >= 500 || response.status === 429;
+  throw new ApiResponseFormatError(
+    retryable
+      ? `Máy chủ phản hồi gián đoạn (HTTP ${response.status}). Đang tự động thử lại...`
+      : `Không đọc được dữ liệu phản hồi từ máy chủ (HTTP ${response.status}). Vui lòng thử lại.`,
+    { status: response.status, retryable, retryAfter: retryable ? 4 : undefined }
+  );
 }

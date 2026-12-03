@@ -74,6 +74,10 @@ function subtitleMarkers(text: string): string[] {
   return text.match(FORMAT_MARKER) || [];
 }
 
+export function subtitleDialogue(text: string): string {
+  return text.replace(FORMAT_MARKER, "");
+}
+
 export function preservesSubtitleLine(source: string, translation: string): boolean {
   const prefix = SPEAKER_PREFIX.exec(source)?.[1];
   return (!prefix || SPEAKER_PREFIX.exec(translation)?.[1] === prefix) && !SUBTITLE_TIMELINE.test(translation) &&
@@ -85,7 +89,7 @@ function canContinueSentence(previous: SubtitleCue, next: SubtitleCue): boolean 
   if (gap < 0 || gap > 1000) return false;
   if (next.lines.some(({ text }) => NEW_SPEAKER.test(text)) ||
       previous.lines.slice(1).some(({ text }) => NEW_SPEAKER.test(text))) return false;
-  const previousText = previous.lines.at(-1)?.text.replace(FORMAT_MARKER, "").trim() || "";
+  const previousText = subtitleDialogue(previous.lines.at(-1)?.text || "").trim();
   return Boolean(previousText) && !SENTENCE_END.test(previousText);
 }
 
@@ -136,7 +140,7 @@ export function subtitleChunkInput(chunk: SubtitleChunk, sourceLang: string) {
     if (group.slice(1).some(({ text }) => NEW_SPEAKER.test(text))) {
       return group.map(({ text }) => text).join("\n");
     }
-    const text = group.map((line) => line.text.replace(FORMAT_MARKER, "").trim());
+    const text = group.map((line) => subtitleDialogue(line.text).trim());
     const joined = sourceLang === "zh" ? text.reduce((previous, current) => {
       const separateWords = /[\p{Script=Latin}\d]$/u.test(previous) && /^[\p{Script=Latin}\d]/u.test(current);
       return previous + (separateWords ? " " : "") + current;
@@ -163,7 +167,7 @@ export function subtitleReadability(cues: SubtitleCue[]) {
   for (const cue of cues) {
     const duration = (cue.endMs - cue.startMs) / 1000;
     if (duration <= 0) continue;
-    const visible = cue.lines.map(({ text }) => text.replace(FORMAT_MARKER, "").trim()).filter(Boolean).join(" ");
+    const visible = cue.lines.map(({ text }) => subtitleDialogue(text).trim()).filter(Boolean).join(" ");
     const charactersPerSecond = [...visible.normalize("NFC")].length / duration;
     if (charactersPerSecond <= VIETNAMESE_READING_SPEED) continue;
     count++;

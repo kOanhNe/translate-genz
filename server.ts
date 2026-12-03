@@ -16,7 +16,7 @@ import {
   STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ModelTranslationOutput
 } from "./src/translationReview.ts";
 import { allowsTrends, contentToneInstruction, groundedSlang, isPeriodSetting, trendPassages, trendToneInstruction } from "./src/translationTone.ts";
-import { planSubtitleChunks, preservesSubtitleLine, readSubtitle, SUBTITLE_TIMELINE, subtitleChunkInput } from "./src/subtitles.ts";
+import { planSubtitleChunks, preservesSubtitleLine, readSubtitle, SUBTITLE_TIMELINE, subtitleChunkInput, subtitleDialogue } from "./src/subtitles.ts";
 import {
   type ContentSafetyMode,
   TrendItem,
@@ -1347,7 +1347,7 @@ app.post("/api/translate", async (req, res) => {
       if (!Array.isArray(list)) continue;
       for (const item of list) {
         const mapped = typeof item?.mapped === "string" ? item.mapped.trim() : "";
-        if (mapped && /\p{Script=Han}/u.test(mapped)) allowedHanTokens.add(mapped);
+        if (mapped && /[\p{Script=Han}\p{Script=Hangul}]/u.test(mapped)) allowedHanTokens.add(mapped);
       }
     }
 
@@ -1359,7 +1359,8 @@ app.post("/api/translate", async (req, res) => {
         model: getHealthyModel(),
         contents: JSON.stringify({
           sourceExcerpt: source.slice(0, 8000),
-          linesToFix: leakedItems
+          linesToFix: leakedItems,
+          allowedNames: [...allowedHanTokens].filter((name) => leakedItems.some(({ text }) => text.includes(name)))
         }),
         config: {
           abortSignal: signal,
@@ -1368,7 +1369,7 @@ app.post("/api/translate", async (req, res) => {
             "Bạn là biên tập viên tiếng Việt chuyên sửa lỗi dịch còn sót chữ Hán.\n" +
             "- Chỉ thay thế các chữ Hán / cụm tiếng Trung còn sót trong từng dòng của `linesToFix` bằng tiếng Việt tự nhiên, chuẩn nghĩa theo `sourceExcerpt` và giữ đúng văn phong hiện có.\n" +
             "- Ví dụ: “làn da trắng đến mức透 quang” → “làn da trắng đến mức trong suốt” (hoặc “trắng đến mức phát sáng”).\n" +
-            "- GIỮ NGUYÊN phần tiếng Việt đã dịch ổn, giữ nguyên thẻ cảm xúc `[...]`, thẻ phụ đề (`<i>`, `<b>`, `{\\an8}`, `- `, `♪`) và cấu trúc dòng. Mỗi mục trả về một dòng duy nhất (không xuống dòng) và TUYỆT ĐỐI KHÔNG CÒN BẤT KỲ CHỮ HÁN NÀO.",
+            "- Giữ phần tiếng Việt đã dịch ổn, tên đã chốt trong allowedNames, thẻ cảm xúc, thẻ phụ đề và dấu mở đầu lời thoại. Trả mỗi mục trên một dòng. Dịch hết chữ Hán hoặc Hangul còn sót trong lời thoại, trừ các tên đã chốt.",
           temperature: 0.2,
           responseMimeType: "application/json",
           responseSchema: {
@@ -1417,13 +1418,14 @@ app.post("/api/translate", async (req, res) => {
           let improved = false;
           for (const item of leaked) {
             const fixed = fixes.get(item.id);
-            if (fixed && findResidualHan(fixed, allowedHanTokens).length < item.leftoverHan.length) {
+            if (fixed && isCompleteRepair(item.text, fixed)) {
               lines[item.id] = fixed;
               improved = true;
             }
           }
           if (!improved) break;
         } catch (err) {
+          signal.throwIfAborted();
           console.warn("[Residual Han Repair] Skipped after error:", (err as Error)?.message || err);
           break;
         }
@@ -1439,6 +1441,20 @@ app.post("/api/translate", async (req, res) => {
       }
       result.translatedText = await repairResidualHanText(translated, source);
       return result;
+    }
+
+    function isCompleteRepair(original: string, fixed: string) {
+      return !hasResidualHan(fixed, allowedHanTokens) &&
+        [...allowedHanTokens].every((name) => !original.includes(name) || fixed.includes(name));
+    }
+
+    let untranslatedLineCount = 0;
+    function learnTranslation(result: ModelTranslationOutput, source: string, lines: string[], subtitle = false) {
+      const remaining = targetLang === "vi"
+        ? lines.filter((line) => hasResidualHan(subtitle ? subtitleDialogue(line) : line, allowedHanTokens)).length
+        : 0;
+      if (remaining) untranslatedLineCount += remaining;
+      else memory.learn(result, source, lines.join("\n"));
     }
 
     let finalTranslatedText = "";
@@ -1536,7 +1552,8 @@ app.post("/api/translate", async (req, res) => {
           if (translatedLines.some((line) => !preservesSubtitleLine(line.source, resMap.get(line.id)!))) {
             throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} có dòng bị đổi định dạng. Hãy thử dịch lại.`);
           }
-          if (isChineseToVietnamese && translatedLines.some((line) => isCopiedChinese(line.source, resMap.get(line.id)!))) {
+          if (isChineseToVietnamese && translatedLines.some((line) =>
+            isCopiedChinese(subtitleDialogue(line.source), subtitleDialogue(resMap.get(line.id)!)))) {
             throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} còn lời thoại tiếng Trung chưa dịch. Hãy thử lại.`);
           }
           if (targetLang === "vi") {
@@ -1545,7 +1562,7 @@ app.post("/api/translate", async (req, res) => {
                 id: line.id,
                 lineSource: line.source,
                 text: resMap.get(line.id)!,
-                leftoverHan: findResidualHan(resMap.get(line.id)!, allowedHanTokens)
+                leftoverHan: findResidualHan(subtitleDialogue(resMap.get(line.id)!), allowedHanTokens)
               }))
               .filter((item) => item.leftoverHan.length > 0);
             if (leakedSubtitles.length > 0) {
@@ -1555,11 +1572,12 @@ app.post("/api/translate", async (req, res) => {
                 for (const item of leakedSubtitles) {
                   const fixed = fixes.get(item.id);
                   if (fixed && preservesSubtitleLine(item.lineSource, fixed) &&
-                      findResidualHan(fixed, allowedHanTokens).length < item.leftoverHan.length) {
+                      isCompleteRepair(subtitleDialogue(item.text), subtitleDialogue(fixed))) {
                     resMap.set(item.id, fixed);
                   }
                 }
               } catch (err) {
+                signal.throwIfAborted();
                 console.warn("[Residual Han Repair] Subtitle repair skipped after error:", (err as Error)?.message || err);
               }
             }
@@ -1570,7 +1588,7 @@ app.post("/api/translate", async (req, res) => {
             src: line.text,
             tgt: resMap.get(chunkLines.length - Math.min(4, chunkLines.length) + index)!
           }));
-          memory.learn(chunkResult, chunkSource, translatedLines.map(({ id }) => resMap.get(id)!).join("\n"));
+          learnTranslation(chunkResult, chunkSource, translatedLines.map(({ id }) => resMap.get(id)!), true);
           results.push(chunkResult);
         }
 
@@ -1652,7 +1670,7 @@ app.post("/api/translate", async (req, res) => {
           });
 
           const chunkResult = await validateTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal);
-          memory.learn(chunkResult, chunkTextVal, chunkResult.translatedText);
+          learnTranslation(chunkResult, chunkTextVal, chunkResult.translatedText.split("\n"));
           results.push({ chunkResult });
         }
 
@@ -1711,7 +1729,7 @@ app.post("/api/translate", async (req, res) => {
       const result = await validateTextResult(readTranslationJson<ModelTranslationOutput>(response), text);
       finalTranslatedText = result.translatedText || "";
       finalExplanation = result.explanation || "";
-      if (typeof finalTranslatedText === "string") memory.learn(result, text, finalTranslatedText);
+      learnTranslation(result, text, finalTranslatedText.split("\n"));
       finalStoryInsight = result.storyInsight || "";
       finalPlotSummaryUpdate = result.plotSummaryUpdate || "";
     }
@@ -1720,21 +1738,21 @@ app.post("/api/translate", async (req, res) => {
     if (typeof finalTranslatedText !== "string" || !finalTranslatedText.trim()) {
       return res.status(502).json({ error: "Gemini trả về bản dịch trống. Hãy thử dịch lại." });
     }
-    if (!includeInsights) {
+    if (!includeInsights || untranslatedLineCount) {
       finalExplanation = "";
       finalStoryInsight = "";
     }
-    if (!updateStoryMemory) finalPlotSummaryUpdate = "";
+    if (!updateStoryMemory || untranslatedLineCount) finalPlotSummaryUpdate = "";
 
     const result: TranslateResponse = {
       status: "success",
       translatedText: finalTranslatedText,
       explanation: finalExplanation,
-      ...memory.detected,
+      ...(untranslatedLineCount ? { untranslatedLineCount } : memory.detected),
       storyInsight: finalStoryInsight || "",
       plotSummaryUpdate: finalPlotSummaryUpdate || ""
     };
-    if (targetLang !== "vi" || !hasResidualHan(finalTranslatedText, allowedHanTokens)) {
+    if (!untranslatedLineCount) {
       cacheTranslation(cacheKey, result);
     }
     res.json(result);
@@ -1774,7 +1792,7 @@ app.post("/api/translate", async (req, res) => {
 });
 
 // Ensure any unmatched /api/* route or Express middleware error ALWAYS returns JSON (never <!doctype html>)
-app.all("/api/*", (_req, res) => {
+app.all(["/api", "/api/*"], (_req, res) => {
   res.status(404).json({ error: "Không tìm thấy đường dẫn API yêu cầu." });
 });
 

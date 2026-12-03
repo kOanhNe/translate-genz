@@ -189,7 +189,12 @@ export function useGeminiTranslation({
         })
       });
 
-      const data = await parseJsonResponse<any>(response);
+      const data = await parseJsonResponse<TranslateResponse & {
+        error?: string;
+        code?: string;
+        retryAfter?: number;
+        cached?: boolean;
+      }>(response);
       if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errText = String(data.error || "");
       const isDailyExhausted =
@@ -232,9 +237,20 @@ export function useGeminiTranslation({
       }
 
       if (data.status === "success") {
-        logApi("/api/translate", 200, data.cached ? "Dùng lại bản dịch đã có" : "Đã dịch sang tiếng Việt", "success");
+        if (typeof data.translatedText !== "string" || !data.translatedText.trim()) {
+          throw new Error("Máy chủ trả phản hồi thành công nhưng thiếu nội dung bản dịch.");
+        }
         setTranslatedText(data.translatedText);
-        setTranslationExplanation(data.explanation);
+        setTranslationExplanation(typeof data.explanation === "string" ? data.explanation : "");
+
+        const pending = data.untranslatedLineCount || 0;
+        if (pending > 0) {
+          const note = `Còn ${pending} dòng lẫn chữ gốc sau khi sửa. Kiểm tra các dòng này hoặc thử dịch lại.`;
+          logApi("/api/translate", 200, note, "warn");
+          setTranslateError(note);
+          return;
+        }
+        logApi("/api/translate", 200, data.cached ? "Dùng lại bản dịch đã có" : "Đã dịch sang tiếng Việt", "success");
 
         if (data.storyInsight) {
           setStoryInsight(data.storyInsight);

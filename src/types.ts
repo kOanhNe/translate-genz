@@ -79,6 +79,7 @@ export interface TranslateResponse {
   status: string;
   translatedText: string;
   explanation: string;
+  untranslatedLineCount?: number;
   detectedCharacters?: CharacterName[];
   detectedHonorifics?: HonorificTerm[];
   detectedRelationships?: CharacterRelationship[];

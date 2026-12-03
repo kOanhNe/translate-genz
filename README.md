@@ -48,7 +48,7 @@ npm start
 
 Khi một câu có thể vắt qua nhiều mốc, máy chủ đưa cả câu vào ngữ cảnh và yêu cầu AI chia lời Việt lại theo từng dòng gốc. Mục cảnh báo tốc độ đọc nêu các đoạn vượt ngưỡng tham khảo 17 ký tự/giây. Bản dịch vẫn giữ nguyên các mốc. [Hướng dẫn phụ đề tiếng Việt của Netflix](https://partnerhelp.netflixstudios.com/hc/en-us/articles/220447048-Vietnamese-Timed-Text-Style-Guide)
 
-Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để nhấn chất cà khịa, hài hước và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Mức **Đậm** dùng đa dạng slang khi cảnh có nhiều lượt thoại phù hợp. Mức **Tắt** giữ sắc thái bằng cách nói thông thường. Lượt dịch và lượt soát dùng chung mức đã chọn.
+Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để nhấn chất cà khịa, hài hước và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Mức **Đậm** dùng đa dạng slang khi cảnh có nhiều lượt thoại phù hợp. Mức **Tắt** giữ sắc thái bằng cách nói thông thường. Máy chủ chỉ gọi lượt sửa chữ sót khi bản dịch còn chữ Hán hoặc Hangul ngoài tên và thuật ngữ đã chốt.
 
 Trong **Tùy chọn dịch**, **Cách diễn đạt → Sát nguyên tác** mặc định dịch cả lời chửi và từ nhạy cảm theo đúng nghĩa, đúng mức độ. Chọn **Nói giảm cho quảng cáo** nếu muốn dùng từ nhẹ hơn.
 
@@ -104,12 +104,13 @@ npm run build
 npm run eval:translation -- quantity
 ```
 
-Bỏ `quantity` để chạy toàn bộ [bộ kiểm thử Trung–Việt](tests/fixtures/chineseVietnameseQuality.ts), gồm các ca tái hiện lỗi OCR, đổi người nói, chơi chữ và câu qua nhiều mốc SRT. Lệnh in bản tham chiếu và kết quả bật hoặc tắt soát. Với SRT, lệnh kiểm tra cấu trúc và báo số mục có tốc độ đọc cao. Nếu máy chủ dùng cổng khác `3000`, đặt `PORT` tương ứng.
+Bỏ `quantity` để chạy toàn bộ bộ kiểm thử Trung–Việt, gồm các ca tái hiện lỗi OCR, đổi người nói, chơi chữ và câu qua nhiều mốc SRT. Lệnh dịch một lần mỗi ca và in kết quả cùng bản tham chiếu. Với SRT, lệnh kiểm tra cấu trúc và báo số mục có tốc độ đọc cao. Nếu máy chủ dùng cổng khác `3000`, đặt `PORT` tương ứng. [Bộ kiểm thử Trung–Việt](tests/fixtures/chineseVietnameseQuality.ts)
 
-Thêm `--judge` để Gemini chấm hai bản ẩn danh theo thang 0–4 trên từng tiêu chí **đúng nghĩa**, **đúng xưng hô** và **đọc tự nhiên**. Tùy chọn này dùng thêm một lượt gọi Gemini mỗi ca và đọc khóa từ `GEMINI_API_KEY`. Có thể đặt `GEMINI_EVAL_MODEL` để chọn mô hình chấm.
+Thêm `--judge` để Gemini chấm theo thang 0–4 trên từng tiêu chí **đúng nghĩa**, **đúng xưng hô** và **đọc tự nhiên**. Tùy chọn này dùng thêm một lượt gọi Gemini mỗi ca và đọc khóa từ `GEMINI_API_KEY`. Có thể đặt `GEMINI_EVAL_MODEL` để chọn mô hình chấm. Khi chạy một phiên bản khác ở cổng riêng, dùng `--baseline-port` để so hai bản.
 
 ```powershell
 npm run eval:translation -- srt-continuation --judge
+npm run eval:translation -- srt-continuation --baseline-port 3001 --judge
 npm run eval:translation -- --cases ./ca-dich-thuc-te.json --judge
 ```
 
