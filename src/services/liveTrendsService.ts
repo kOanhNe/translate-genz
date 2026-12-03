@@ -205,7 +205,13 @@ interface LiveTrendsCache {
 }
 
 let inMemoryCache: LiveTrendsCache | null = null;
+let searchQuotaCooldownUntil = 0;
 const CACHE_DURATION_MS = 45 * 60 * 1000; // 45 minutes
+const DEFAULT_CURATED_SOURCES = [
+  { title: "Google Search Grounding - Báo Tiếng Lóng Giới Trẻ 2026", url: "https://kenh14.vn" },
+  { title: "Threads & TikTok Trending Slang Tracker", url: "https://threads.net" },
+  { title: "Slang Nhập Khẩu Quốc Tế", url: "https://tiktok.com" }
+];
 
 export async function getOrUpdateLiveTrends(
   ai: GoogleGenAI,
@@ -230,9 +236,31 @@ export async function getOrUpdateLiveTrends(
     };
   }
 
-  // Attempt live Google Search Grounding with Gemini
-  try {
-    const searchPrompt = `Sử dụng công cụ tìm kiếm Google Search để tìm kiếm và cập nhật các từ lóng (slang), trend nhập khẩu (từ tiếng Anh chuyển hóa), câu nói viral mới nhất trong 24 giờ qua trên TikTok, Threads, Facebook tại Việt Nam.
+  // On initial non-forced load or during quota cooldown, serve curated trends immediately
+  // without consuming Gemini translation quota.
+  if (!forceRefresh || now < searchQuotaCooldownUntil) {
+    const cachedTrends = inMemoryCache?.trends?.length ? inMemoryCache.trends : CURATED_FALLBACK_TRENDS;
+    const cachedSources = inMemoryCache?.sources?.length ? inMemoryCache.sources : DEFAULT_CURATED_SOURCES;
+    const cachedType = inMemoryCache?.sourceType || "curated_fallback";
+    if (!inMemoryCache) {
+      inMemoryCache = {
+        lastUpdated: now,
+        trends: cachedTrends,
+        sources: cachedSources,
+        sourceType: cachedType,
+      };
+    }
+    return {
+      lastUpdated: new Date(inMemoryCache.lastUpdated).toISOString(),
+      sourceType: cachedType,
+      total: cachedTrends.length,
+      trends: cachedTrends,
+      groundingSources: cachedSources,
+    };
+  }
+
+  // Attempt live Google Search Grounding with Gemini only when explicitly refreshed
+  const searchPrompt = `Sử dụng công cụ tìm kiếm Google Search để tìm kiếm và cập nhật các từ lóng (slang), trend nhập khẩu (từ tiếng Anh chuyển hóa), câu nói viral mới nhất trong 24 giờ qua trên TikTok, Threads, Facebook tại Việt Nam.
 Các ví dụ tiêu biểu đang cực hot hiện nay:
 - "It's giving [X]", "Touch grass", "Rent-free", "Vibe coding", "Lowkey / Highkey", "Delulu", "Cook / Let him cook", "Farm aura"
 - "Hài hước tưởng mình vô duyên", "Cổ điển tôn trọng", "Trùng sinh tôi vào chùa quét lá đa", "Đang trong quá trình tích lũy tài sản", "Dân Zalo", "Tuyệt đối điện ảnh", "Thu thập dữ liệu xã hội"
@@ -257,88 +285,95 @@ BẮT BUỘC trả về định dạng JSON thuần túy (không kèm codeblock 
   ]
 }`;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-flash-latest",
-      contents: searchPrompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-        temperature: 0.3,
-      },
-    });
-
-    const textOutput = response.text || "";
-    // Clean JSON code fences if present
-    const cleanedJson = textOutput
-      .replace(/^```json\s*/i, "")
-      .replace(/^```\s*/i, "")
-      .replace(/```$/i, "")
-      .trim();
-
-    // Extract Google Search grounding chunks
-    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const extractedSources: { title: string; url: string }[] = [];
-
-    groundingChunks.forEach((chunk: any) => {
-      if (chunk?.web?.uri) {
-        extractedSources.push({
-          title: chunk.web.title || "Nguồn tin Google Search",
-          url: chunk.web.uri,
-        });
-      }
-    });
-
-    let parsedTrends: LiveTrendItem[] = [];
+  const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+  for (const model of candidateModels) {
     try {
-      const parsed = JSON.parse(cleanedJson);
-      if (Array.isArray(parsed?.trends) && parsed.trends.length > 0) {
-        parsedTrends = parsed.trends.map((item: any, idx: number) => ({
-          id: item.id || `live-trend-${idx}`,
-          term: String(item.term || "").trim(),
-          type: item.type || "import",
-          typeLabel: item.typeLabel || (item.type === "import" ? "Trend Nhập Khẩu 🌍" : "Threads & TikTok 🧵"),
-          vietnameseMeaning: String(item.vietnameseMeaning || "").trim(),
-          origin: String(item.origin || "").trim(),
-          contextOfUse: String(item.contextOfUse || "").trim(),
-          exampleSentence: String(item.exampleSentence || "").trim(),
-          sampleSourceText: item.sampleSourceText || item.exampleSentence,
-          metaScore: typeof item.metaScore === "number" ? Math.min(Math.max(item.metaScore, 85), 99) : 95,
-          freshnessTag: item.freshnessTag || "Mới nổi 24h",
-          sources: extractedSources.slice(0, 3)
-        }));
+      const response = await ai.models.generateContent({
+        model,
+        contents: searchPrompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          abortSignal: AbortSignal.timeout(20_000),
+        },
+      });
+
+      const textOutput = response.text || "";
+      const cleanedJson = textOutput
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/```$/i, "")
+        .trim();
+
+      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const extractedSources: { title: string; url: string }[] = [];
+
+      groundingChunks.forEach((chunk: any) => {
+        if (chunk?.web?.uri) {
+          extractedSources.push({
+            title: chunk.web.title || "Nguồn tin Google Search",
+            url: chunk.web.uri,
+          });
+        }
+      });
+
+      let parsedTrends: LiveTrendItem[] = [];
+      try {
+        const parsed = JSON.parse(cleanedJson);
+        if (Array.isArray(parsed?.trends) && parsed.trends.length > 0) {
+          parsedTrends = parsed.trends.map((item: any, idx: number) => ({
+            id: item.id || `live-trend-${idx}`,
+            term: String(item.term || "").trim(),
+            type: item.type || "import",
+            typeLabel: item.typeLabel || (item.type === "import" ? "Trend Nhập Khẩu 🌍" : "Threads & TikTok 🧵"),
+            vietnameseMeaning: String(item.vietnameseMeaning || "").trim(),
+            origin: String(item.origin || "").trim(),
+            contextOfUse: String(item.contextOfUse || "").trim(),
+            exampleSentence: String(item.exampleSentence || "").trim(),
+            sampleSourceText: item.sampleSourceText || item.exampleSentence,
+            metaScore: typeof item.metaScore === "number" ? Math.min(Math.max(item.metaScore, 85), 99) : 95,
+            freshnessTag: item.freshnessTag || "Mới nổi 24h",
+            sources: extractedSources.slice(0, 3)
+          }));
+        }
+      } catch {
+        // Ignore malformed JSON from search grounding and continue to fallback
       }
-    } catch (parseErr) {
-      console.warn("[LIVE TRENDS JSON PARSE WARNING]", parseErr);
-    }
 
-    if (parsedTrends.length >= 4) {
-      inMemoryCache = {
-        lastUpdated: now,
-        trends: parsedTrends,
-        sources: extractedSources,
-        sourceType: "google_search",
-      };
+      if (parsedTrends.length >= 4) {
+        inMemoryCache = {
+          lastUpdated: now,
+          trends: parsedTrends,
+          sources: extractedSources,
+          sourceType: "google_search",
+        };
 
-      return {
-        lastUpdated: new Date(now).toISOString(),
-        sourceType: "google_search",
-        total: parsedTrends.length,
-        trends: parsedTrends,
-        groundingSources: extractedSources,
-      };
+        return {
+          lastUpdated: new Date(now).toISOString(),
+          sourceType: "google_search",
+          total: parsedTrends.length,
+          trends: parsedTrends,
+          groundingSources: extractedSources,
+        };
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || err || "");
+      const isQuota = msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.toLowerCase().includes("quota");
+      const isOverload = msg.includes("503") || msg.includes("UNAVAILABLE");
+      if (isQuota) {
+        searchQuotaCooldownUntil = now + 15 * 60 * 1000;
+        console.info(`[Live Trends] Google Search trên ${model} tạm chạm hạn ngạch, chuyển sang dữ liệu dự phòng.`);
+      } else if (isOverload) {
+        searchQuotaCooldownUntil = now + 2 * 60 * 1000;
+        console.info(`[Live Trends] ${model} đang tải cao, chuyển sang dữ liệu dự phòng.`);
+      }
     }
-  } catch (err: any) {
-    console.warn("[LIVE TRENDS GOOGLE SEARCH WARNING, FALLING BACK TO CURATED]", err?.message || err);
   }
 
   // Graceful fallback to curated data
   inMemoryCache = {
     lastUpdated: now,
     trends: CURATED_FALLBACK_TRENDS,
-    sources: [
-      { title: "Google Search Grounding - Báo Tiếng Lóng Giới Trẻ 2026", url: "https://kenh14.vn" },
-      { title: "Threads & TikTok Trending Slang Tracker", url: "https://threads.net" },
-      { title: "Slang Nhập Khẩu Quốc Tế", url: "https://tiktok.com" }
-    ],
+    sources: DEFAULT_CURATED_SOURCES,
     sourceType: "curated_fallback",
   };
 
