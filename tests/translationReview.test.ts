@@ -5,8 +5,9 @@ import {
 } from "../src/translationReview";
 import { chineseVietnameseQuality } from "./fixtures/chineseVietnameseQuality";
 import { contentToneInstruction, groundedSlang, trendPassages, trendToneInstruction } from "../src/translationTone";
-import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkInput, subtitleDialogue, subtitleReadability } from "../src/subtitles";
+import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkInput, subtitleDialogue, subtitleReadability, subtitleRequests } from "../src/subtitles";
 import { ApiResponseFormatError, parseJsonResponse } from "../src/utils/safeJson";
+import { classifyGeminiFailure, GeminiModelsUnavailable } from "../src/geminiRetry";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -176,6 +177,49 @@ test("only accepts JSON objects from the API and keeps gateway errors retryable"
   }
   await assert.rejects(parseJsonResponse(new Response("<!doctype html><html></html>", { status: 503 })),
     (error) => error instanceof ApiResponseFormatError && error.retryable && error.status === 503);
+  await assert.rejects(parseJsonResponse(new Response("<!doctype html><html></html>", { status: 200 })),
+    (error) => error instanceof ApiResponseFormatError && error.html && error.status === 200);
   assert.deepEqual(await parseJsonResponse(new Response('{"status":"success"}')), { status: "success" });
+});
+
+test("classifies Gemini quota and model errors from the provider status and retry details", () => {
+  const quota = (details: object[], message = "Limit reached") => ({
+    status: 429,
+    message: JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message, details } })
+  });
+  assert.deepEqual(classifyGeminiFailure(quota([{ retryDelay: "75.25s" }], "limit: 20")), {
+    kind: "quota", status: 429, cooldownSeconds: 75.25
+  });
+  assert.equal(classifyGeminiFailure(quota([{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel" }] }]))?.kind, "daily-quota");
+  assert.equal(classifyGeminiFailure({ status: 404, message: "Model not found" })?.kind, "missing-model");
+  assert.equal(classifyGeminiFailure({ status: 403, message: "quota exceeded" }), undefined);
+  assert.equal(classifyGeminiFailure({ status: 504, message: "Deadline exceeded" })?.kind, "timeout");
+  assert.equal(classifyGeminiFailure(new Error("fetch failed", { cause: { code: "ECONNRESET" } }))?.kind, "network");
+});
+
+test("returns the earliest temporary cooldown and treats daily quota as nonretryable", () => {
+  const now = 10_000;
+  const limited = new GeminiModelsUnavailable([
+    { kind: "missing-model", until: now + 900_000 },
+    { kind: "quota", until: now + 75_250 },
+    { kind: "busy", until: now + 80_000 }
+  ], now);
+  assert.deepEqual([limited.status, limited.code, limited.retryAfter], [429, "RESOURCE_EXHAUSTED", 76]);
+  const daily = new GeminiModelsUnavailable([{ kind: "daily-quota", until: now + 3600_000 }], now);
+  assert.deepEqual([daily.status, daily.code, daily.retryAfter], [429, "GEMINI_DAILY_QUOTA", undefined]);
+});
+
+test("packs long subtitle requests separately with the original subtitle positions", () => {
+  const filler = Array.from({ length: 69 }, (_, index) =>
+    `${index + 1}\r\n00:00:00,000 --> 00:00:01,000\r\n她说完了。\r\n\r\n`).join("");
+  const source = "\uFEFF" + filler +
+    "70\r\n00:10:54,966 --> 00:10:58,33\r\n我不是不想去，\r\n\r\n" +
+    "71\r\n00:10:58,330 --> 00:11:00,699\r\n只是答应了妈妈今天留下。\r\n";
+  const plan = subtitleRequests(source)!;
+  assert.deepEqual(plan.batches.map(({ lines }) => lines.length), [69, 2]);
+  assert.match(plan.batches[1].text, /00:10:54,966 --> 00:10:58,33\n/);
+  assert.deepEqual(planSubtitleChunks(readSubtitle(plan.batches[1].text).cues).map(({ groups }) => groups.map((group) => group.length)), [[2]]);
+  assert.equal(plan.parts.join(""), source);
+  assert.equal(source.includes(plan.parts[plan.batches[1].lines[1].index]), true);
 });
 

@@ -48,6 +48,8 @@ npm start
 
 Khi một câu có thể vắt qua nhiều mốc, máy chủ đưa cả câu vào ngữ cảnh và yêu cầu AI chia lời Việt lại theo từng dòng gốc. Mục cảnh báo tốc độ đọc nêu các đoạn vượt ngưỡng tham khảo 17 ký tự/giây. Bản dịch vẫn giữ nguyên các mốc. [Hướng dẫn phụ đề tiếng Việt của Netflix](https://partnerhelp.netflixstudios.com/hc/en-us/articles/220447048-Vietnamese-Timed-Text-Style-Guide)
 
+Với phụ đề dài, trình duyệt gửi từng lô và hiển thị tiến độ. Ngữ cảnh liền trước và liền sau được dùng để nối mạch lời thoại, rồi các dòng đã dịch được chép về đúng vị trí trong tệp gốc.
+
 Chọn **Tự nhiên** để dùng lối diễn đạt thông thường, hoặc **Tự nhiên + slang Việt** để nhấn chất cà khịa, hài hước và khẩu ngữ ở những câu phù hợp. Chỉnh **Độ bắt trend** ngay cạnh **Văn phong**. Mức **Đậm** dùng đa dạng slang khi cảnh có nhiều lượt thoại phù hợp. Mức **Tắt** giữ sắc thái bằng cách nói thông thường. Máy chủ chỉ gọi lượt sửa chữ sót khi bản dịch còn chữ Hán hoặc Hangul ngoài tên và thuật ngữ đã chốt.
 
 Trong **Tùy chọn dịch**, **Cách diễn đạt → Sát nguyên tác** mặc định dịch cả lời chửi và từ nhạy cảm theo đúng nghĩa, đúng mức độ. Chọn **Nói giảm cho quảng cáo** nếu muốn dùng từ nhẹ hơn.

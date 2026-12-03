@@ -1,9 +1,8 @@
 import express from "express";
 import path from "path";
 import dotenv from "dotenv";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentParameters } from "@google/genai";
 import { createServer } from "node:http";
-import { setTimeout as wait } from "node:timers/promises";
 import { CHINESE_IDIOMS } from "./src/idiomData.ts";
 import { NIEN_DAI_TRENDS } from "./src/nienDaiData.ts";
 import { KHO_TREND_2026_ITEMS } from "./src/khoTrend2026Data.ts";
@@ -11,6 +10,7 @@ import { getOrUpdateLiveTrends } from "./src/services/liveTrendsService.ts";
 import crypto from "crypto";
 import { createTranslationMemory } from "./src/translationMemory.ts";
 import { RECENT_VIETNAMESE_TRENDS } from "./src/recentVietnameseTrends.ts";
+import { classifyGeminiFailure, GeminiModelsUnavailable, type GeminiCooldown } from "./src/geminiRetry.ts";
 import {
   chineseGrammarHints, chineseNaturalTermHints, findResidualHan, hasResidualHan, isCopiedChinese, readTranslationJson,
   STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ModelTranslationOutput
@@ -117,12 +117,11 @@ function getGeminiSDK(): GoogleGenAI {
 const ENV_MODEL = process.env.GEMINI_MODEL?.trim();
 const DEFAULT_GEMINI_MODEL = ENV_MODEL || "gemini-4-hydrogen";
 
-const BASE_FALLBACKS = [
+const FALLBACK_MODEL_SEQUENCE = [...new Set([
+  DEFAULT_GEMINI_MODEL,
   "gemini-4-hydrogen",
   "gemini-3.1-flash-lite"
-];
-const FALLBACK_MODEL_SEQUENCE = (ENV_MODEL && !BASE_FALLBACKS.includes(ENV_MODEL) ? [ENV_MODEL, ...BASE_FALLBACKS] : BASE_FALLBACKS)
-  .filter((m, idx, self) => Boolean(m) && self.indexOf(m) === idx);
+])];
 
 function normalizeModelParams<T extends { model?: string; config?: Record<string, any> }>(params: T): T {
   const model = params.model || DEFAULT_GEMINI_MODEL;
@@ -134,201 +133,62 @@ function normalizeModelParams<T extends { model?: string; config?: Record<string
   return { ...params, model, config: restConfig };
 }
 
-const modelCooldownUntil = new Map<string, number>();
+const modelCooldowns = new Map<string, GeminiCooldown>();
 
-function getHealthyModel(requestedModel?: string): string {
-  const now = Date.now();
-  // 1. If requested model is healthy, use it
-  if (requestedModel && (!modelCooldownUntil.has(requestedModel) || modelCooldownUntil.get(requestedModel)! <= now)) {
-    return requestedModel;
-  }
-  // 2. If default model is healthy, use it
-  if (!modelCooldownUntil.has(DEFAULT_GEMINI_MODEL) || modelCooldownUntil.get(DEFAULT_GEMINI_MODEL)! <= now) {
-    return DEFAULT_GEMINI_MODEL;
-  }
-  // 3. Search fallback sequence for first healthy model
-  for (const model of FALLBACK_MODEL_SEQUENCE) {
-    if (!modelCooldownUntil.has(model) || modelCooldownUntil.get(model)! <= now) {
-      return model;
+function formatAiErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error || "");
+  if (message.startsWith("{")) {
+    try {
+      const providerMessage = JSON.parse(message)?.error?.message;
+      if (typeof providerMessage === "string") return providerMessage;
+    } catch {
+      // Some SDK errors only have a plain message.
     }
   }
-  // 4. If all are in cooldown, pick model with earliest cooldown that is NOT locked by 24h daily quota (> 1h)
-  let earliestModel = FALLBACK_MODEL_SEQUENCE[0];
-  let earliestTime = Infinity;
-  for (const model of FALLBACK_MODEL_SEQUENCE) {
-    const cd = modelCooldownUntil.get(model) || 0;
-    if (cd - now > 3600 * 1000) continue; // Skip 24h locked models
-    if (cd < earliestTime) {
-      earliestTime = cd;
-      earliestModel = model;
-    }
-  }
-  return earliestModel;
+  return message || "Máy chủ gặp sự cố khi gọi Gemini.";
 }
 
-function formatAiErrorMessage(rawError: any): string {
-  const errStr = String(rawError?.message || rawError || "");
-  if (errStr.includes("limit: 20") || errStr.includes("PerDayPerProjectPerModel") || errStr.toLowerCase().includes("per day")) {
-    return "Mô hình hiện tại đã đạt giới hạn 20 yêu cầu/ngày của gói miễn phí. Hệ thống đang tự động định tuyến sang mô hình dự phòng có hạn ngạch cao hơn (1,500 lượt/ngày).";
-  }
-  if (errStr.includes("503") || errStr.includes("high demand") || errStr.includes("UNAVAILABLE")) {
-    return "Mô hình AI đang chịu tải cao tạm thời (503 High Demand). Đang tự động kết nối cụm máy chủ dự phòng...";
-  }
-  if (errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("quota")) {
-    const secMatch = errStr.match(/retry in ([\d\.]+)s/i) || errStr.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
-    const sec = secMatch ? Math.ceil(parseFloat(secMatch[1])) : 15;
-    return `Đang gửi yêu cầu hơi nhanh (chạm giới hạn lượt/phút của gói miễn phí). Vui lòng đợi ${Math.min(sec, 60)} giây để hạn ngạch tự động hồi phục.`;
-  }
-  try {
-    const jsonMatch = errStr.match(/\{.*"error".*\}/s);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      if (parsed?.error?.message) return parsed.error.message;
-    }
-  } catch {}
-  return errStr;
-}
-
-async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDelay = 1000) {
-  let attempt = 0;
-  const maxAttempts = 4;
-  params.model = getHealthyModel(params.model);
-  const signal: AbortSignal | undefined = params.config?.abortSignal;
-  const perAttemptTimeoutMs = 40_000;
+async function generateContentWithRetry(ai: GoogleGenAI, params: GenerateContentParameters) {
+  const { config, model: requestedModel, ...request } = params;
+  const candidates = [...new Set([requestedModel, ...FALLBACK_MODEL_SEQUENCE])];
+  const attempted = new Set<string>();
+  const signal = config?.abortSignal;
 
   while (true) {
     signal?.throwIfAborted();
-    const timeoutSignal = AbortSignal.timeout(perAttemptTimeoutMs);
-    const attemptSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const now = Date.now();
+    const model = candidates.find((candidate) => !attempted.has(candidate) && (modelCooldowns.get(candidate)?.until || 0) <= now);
+    if (!model) {
+      throw new GeminiModelsUnavailable(candidates.flatMap((candidate) => {
+        const cooldown = modelCooldowns.get(candidate);
+        return cooldown ? [cooldown] : [];
+      }), now);
+    }
+
+    attempted.add(model);
+    const timeout = AbortSignal.timeout(40_000);
+    const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      const attemptParams = normalizeModelParams({
-        ...params,
+      return await ai.models.generateContent(normalizeModelParams({
+        ...request,
+        model,
         config: {
-          ...(params.config || {}),
-          abortSignal: attemptSignal
+          ...config,
+          abortSignal: attemptSignal,
+          httpOptions: { ...config?.httpOptions, retryOptions: { attempts: 1 } }
         }
-      });
-      const response = await ai.models.generateContent(attemptParams);
-      if (params.model) modelCooldownUntil.delete(params.model);
-      return response;
-    } catch (error: any) {
-      if (signal?.aborted) throw error;
-      attempt++;
-      const timedOut = timeoutSignal.aborted;
-      const errStr = timedOut
-        ? `Request timeout after ${perAttemptTimeoutMs}ms`
-        : String(error?.message || error?.stack || error || "");
-      const currentModel = params.model || DEFAULT_GEMINI_MODEL;
+      }));
+    } catch (error) {
+      signal?.throwIfAborted();
+      const failure = classifyGeminiFailure(error, timeout.aborted);
+      if (!failure) throw error;
 
-      let retrySeconds = 3;
-      const secMatch = errStr.match(/retry in ([\d\.]+)s/i) || errStr.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
-      if (secMatch) {
-        retrySeconds = Math.ceil(parseFloat(secMatch[1]));
-      }
-
-      const isPerModelDailyLimit = errStr.includes("PerDayPerProjectPerModel") ||
-                                   errStr.toLowerCase().includes("perdayperprojectpermodel") ||
-                                   errStr.includes("limit: 20") ||
-                                   retrySeconds > 3600;
-      if (isPerModelDailyLimit) {
-        console.warn(`[Gemini API] Model ${currentModel} reached free tier daily limit (${retrySeconds > 3600 ? retrySeconds + "s" : "limit: 20"}). Disabling for 24h.`);
-        modelCooldownUntil.set(currentModel, Date.now() + 24 * 3600 * 1000);
-      }
-
-      const isDailyQuotaExhausted = (errStr.toLowerCase().includes("queries per day") ||
-                                    errStr.toLowerCase().includes("per day")) &&
-                                    !isPerModelDailyLimit;
-      if (isDailyQuotaExhausted) {
-        console.warn(`[Gemini API Hard Quota Limit] Daily limit reached.`);
-        throw new Error("Bạn đã dùng hết giới hạn lượt/ngày của API Key miễn phí hôm nay. Hạn ngạch sẽ được Google tự động làm mới vào ngày mai.");
-      }
-
-      const isDemandOverloaded = errStr.includes("503") || errStr.includes("UNAVAILABLE") ||
-                                 errStr.includes("high demand") || errStr.includes("temporary") ||
-                                 errStr.includes("overload") || errStr.includes("unavailable");
-      const isQuotaLimit = errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") ||
-                           errStr.toLowerCase().includes("quota exceeded") ||
-                           errStr.toLowerCase().includes("rate limit");
-      const isModelNotFound = errStr.includes("404") || errStr.includes("NOT_FOUND") || errStr.includes("is not found");
-      const isTransientNetwork = timedOut ||
-                                 errStr.toLowerCase().includes("fetch failed") ||
-                                 errStr.toLowerCase().includes("timeout") ||
-                                 errStr.toLowerCase().includes("undici") ||
-                                 errStr.toLowerCase().includes("socket") ||
-                                 errStr.toLowerCase().includes("econnreset") ||
-                                 errStr.toLowerCase().includes("etimedout");
-
-      const isTransient = isDemandOverloaded || isQuotaLimit || isTransientNetwork || isModelNotFound;
-      if (!isTransient) throw error;
-
-      if (isModelNotFound) {
-        console.warn(`[Gemini API] Model ${currentModel} not available (404). Disabling for 24h.`);
-        modelCooldownUntil.set(currentModel, Date.now() + 24 * 3600 * 1000);
-      } else if (isDemandOverloaded || timedOut) {
-        const cd = 30 * 1000;
-        console.warn(`[Gemini API] Model ${currentModel} is experiencing high demand / timeout (${timedOut ? "timeout" : "503"}). Setting temporary cooldown for ${cd}ms.`);
-        modelCooldownUntil.set(currentModel, Date.now() + cd);
-      } else if (isQuotaLimit && !isPerModelDailyLimit) {
-        const cd = Math.max(retrySeconds, 15) * 1000;
-        console.warn(`[Gemini API] Model ${currentModel} hit rate limit (429, retry in ${retrySeconds}s). Switching to alternate model.`);
-        modelCooldownUntil.set(currentModel, Date.now() + cd);
-      }
-
-      if (attempt >= maxAttempts) {
-        console.warn(`[Gemini API Status] All models and retries exhausted (${attempt} attempts).`);
-        if (isDemandOverloaded || timedOut) {
-          throw new Error("Mô hình AI đang quá tải tạm thời (503 High Demand). Hệ thống đã tự động thử các cụm máy chủ dự phòng nhưng tất cả đều đang chịu tải cao. Vui lòng thử lại sau giây lát.");
-        }
-        throw error;
-      }
-
-      // Rotate to next healthy candidate
-      let nextModel: string | null = null;
-      for (const candidate of FALLBACK_MODEL_SEQUENCE) {
-        if (candidate === currentModel) continue;
-        const cooldown = modelCooldownUntil.get(candidate);
-        if (!cooldown || cooldown <= Date.now()) {
-          nextModel = candidate;
-          break;
-        }
-      }
-
-      // If all other models are in cooldown, pick the one that has cooled down longest under 1h
-      if (!nextModel) {
-        let bestCandidate: string | null = null;
-        let earliestCd = Infinity;
-        for (const candidate of FALLBACK_MODEL_SEQUENCE) {
-          if (candidate === currentModel) continue;
-          const cd = modelCooldownUntil.get(candidate) || 0;
-          if (cd - Date.now() > 3600 * 1000) continue; // Skip 24h locked models
-          if (cd < earliestCd) {
-            earliestCd = cd;
-            bestCandidate = candidate;
-          }
-        }
-        nextModel = bestCandidate;
-      }
-
-      if (nextModel && nextModel !== currentModel) {
-        const isHealthy = !modelCooldownUntil.has(nextModel) || modelCooldownUntil.get(nextModel)! <= Date.now();
-        const waitMs = isHealthy ? 0 : Math.min(Math.max(retrySeconds * 1000, 1500), 4000);
-        console.log(`[Gemini API Router] Switching from ${currentModel} to alternate model: ${nextModel} (waiting ${waitMs}ms)`);
-        params.model = nextModel;
-        if (waitMs) await wait(waitMs, undefined, { signal });
-        continue;
-      }
-
-      let delay = initialDelay * Math.pow(1.4, attempt - 1) * (1 + Math.random() * 0.25);
-      if (delay > 4000) delay = 4000;
-      if (delay < 1000) delay = 1000;
-
-      console.log(`[Gemini API Status] Transient error on ${currentModel} (attempt ${attempt}/${maxAttempts}). Retrying in ${Math.round(delay)}ms...`);
-      await wait(delay, undefined, { signal });
-      continue;
+      const until = Date.now() + failure.cooldownSeconds * 1000;
+      if ((modelCooldowns.get(model)?.until || 0) < until) modelCooldowns.set(model, { kind: failure.kind, until });
+      console.info(`[Gemini API] ${model}: ${failure.kind}${failure.status ? " (HTTP " + failure.status + ")" : ""}. Paused for ${Math.ceil(failure.cooldownSeconds)}s.`);
     }
   }
 }
-
 function splitLongTranslation(text: string) {
   const limit = 10_000;
   const chunks: { text: string; separator: string }[] = [];
@@ -1356,7 +1216,7 @@ app.post("/api/translate", async (req, res) => {
       leakedItems: { id: number; text: string; lineSource?: string; leftoverHan: string[] }[]
     ): Promise<Map<number, string>> {
       const response = await generateContentWithRetry(ai, {
-        model: getHealthyModel(),
+        model: DEFAULT_GEMINI_MODEL,
         contents: JSON.stringify({
           sourceExcerpt: source.slice(0, 8000),
           linesToFix: leakedItems,
@@ -1487,7 +1347,6 @@ app.post("/api/translate", async (req, res) => {
           const surrounding = [...prevPairs.map(({ src }) => src), ...nextSrc].join("\n");
           const isFinalChunk = (i === totalChunks - 1);
 
-          const modelToUse = getHealthyModel();
           const schemaProps: any = {
             translations: {
               type: Type.ARRAY,
@@ -1507,7 +1366,7 @@ app.post("/api/translate", async (req, res) => {
           };
 
           const response = await generateContentWithRetry(ai, {
-            model: modelToUse,
+            model: DEFAULT_GEMINI_MODEL,
             contents: JSON.stringify({ ...prompt, before: prevPairs, after: nextSrc }),
             config: {
               abortSignal: signal,
@@ -1649,7 +1508,7 @@ app.post("/api/translate", async (req, res) => {
           }
 
           const response = await generateContentWithRetry(ai, {
-            model: getHealthyModel(),
+            model: DEFAULT_GEMINI_MODEL,
             contents: promptContent,
             config: {
               abortSignal: signal,
@@ -1706,7 +1565,7 @@ app.post("/api/translate", async (req, res) => {
 
     if (!usedChunking) {
       const response = await generateContentWithRetry(ai, {
-        model: getHealthyModel(),
+        model: DEFAULT_GEMINI_MODEL,
         contents: `Văn bản gốc: "${text}"`,
         config: {
           abortSignal: signal,
@@ -1760,34 +1619,12 @@ app.post("/api/translate", async (req, res) => {
   } catch (error: any) {
     if (signal.aborted) return;
     if (error instanceof TranslationOutputError) return res.status(502).json({ error: error.message });
-    const errStr = String(error?.message || error?.stack || error || "");
-    const isOverloaded = errStr.includes("503") || errStr.includes("UNAVAILABLE") ||
-                         errStr.includes("high demand") || errStr.includes("overload") || errStr.includes("quá tải");
-    const isQuota = errStr.includes("429") || errStr.includes("RESOURCE_EXHAUSTED") ||
-                    errStr.includes("Quota exceeded") || errStr.includes("limit") || errStr.includes("exhausted");
-
-    const isTransientBusy = isOverloaded || isQuota;
-    if (isTransientBusy) {
-      console.warn(`[Translate Busy ${isOverloaded ? 503 : 429}]`, errStr.slice(0, 240));
-    } else {
-      console.error("Lỗi dịch thuật:", error);
+    if (error instanceof GeminiModelsUnavailable) {
+      if (error.retryAfter) res.set("Retry-After", String(error.retryAfter));
+      return res.status(error.status).json({ error: error.message, code: error.code, retryAfter: error.retryAfter });
     }
-    let retryAfter = isOverloaded ? 4 : 5;
-    if (isQuota) {
-      const secMatch = errStr.match(/Please retry in ([\d\.]+)s/i);
-      if (secMatch) {
-        retryAfter = Math.ceil(parseFloat(secMatch[1]));
-      } else {
-        const detailMatch = errStr.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
-        if (detailMatch) retryAfter = parseInt(detailMatch[1], 10);
-      }
-    }
-
-    res.status(isTransientBusy ? (isOverloaded ? 503 : 429) : 500).json({
-      error: formatAiErrorMessage(error),
-      code: isOverloaded ? "SERVER_OVERLOADED" : (isQuota ? "RESOURCE_EXHAUSTED" : "GENERAL_ERROR"),
-      retryAfter: isTransientBusy ? retryAfter : undefined
-    });
+    console.error("Lỗi dịch thuật:", error);
+    res.status(500).json({ error: formatAiErrorMessage(error), code: "GENERAL_ERROR" });
   }
 });
 

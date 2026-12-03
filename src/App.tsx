@@ -360,6 +360,7 @@ export default function App() {
     storyInsight,
     setStoryInsight,
     translateLoading,
+    subtitleProgress,
     translateError,
     setTranslateError,
     isQuotaExhausted,
@@ -489,6 +490,7 @@ export default function App() {
             storyInsight={storyInsight}
             setStoryInsight={setStoryInsight}
             translateLoading={translateLoading}
+            subtitleProgress={subtitleProgress}
             translateError={translateError}
             setTranslateError={setTranslateError}
             isQuotaExhausted={isQuotaExhausted}

@@ -2,13 +2,15 @@ export class ApiResponseFormatError extends Error {
   status: number;
   retryable: boolean;
   retryAfter?: number;
+  html: boolean;
 
-  constructor(message: string, options: { status: number; retryable: boolean; retryAfter?: number }) {
+  constructor(message: string, options: { status: number; retryable: boolean; retryAfter?: number; html?: boolean }) {
     super(message);
     this.name = "ApiResponseFormatError";
     this.status = options.status;
     this.retryable = options.retryable;
     this.retryAfter = options.retryAfter;
+    this.html = options.html === true;
   }
 }
 
@@ -42,7 +44,7 @@ export async function parseJsonResponse<T extends object = Record<string, unknow
       isTransientGateway
         ? `Máy chủ đang quá tải hoặc phản hồi chậm (HTTP ${response.status}). Hệ thống sẽ tự động thử lại sau giây lát.`
         : `Máy chủ trả về trang HTML thay vì dữ liệu JSON (HTTP ${response.status}). Có thể phiên kết nối vừa hết hạn hoặc máy chủ đang khởi động lại — vui lòng tải lại trang (F5) rồi thử lại.`,
-      { status: response.status, retryable: isTransientGateway, retryAfter: isTransientGateway ? 5 : undefined }
+      { status: response.status, retryable: isTransientGateway, retryAfter: isTransientGateway ? 5 : undefined, html: true }
     );
   }
 

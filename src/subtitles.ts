@@ -11,6 +11,7 @@ interface SubtitleLine {
 interface SubtitleCue {
   label: string;
   start: string;
+  timeline: string;
   startMs: number;
   endMs: number;
   lines: SubtitleLine[];
@@ -50,6 +51,7 @@ export function readSubtitle(text: string) {
       cue = {
         label: /^\d+$/u.test(previous) ? previous : String(cues.length + 1),
         start: timeline[1],
+        timeline: line,
         startMs: timeInMilliseconds(timeline[1]),
         endMs: timeInMilliseconds(timeline[2]),
         lines: []
@@ -157,6 +159,28 @@ export function subtitleChunkInput(chunk: SubtitleChunk, sourceLang: string) {
       continuations
     }
   };
+}
+
+export function subtitleRequests(text: string) {
+  if (!SUBTITLE_TIMELINE.test(text)) return;
+  const { parts, cues } = readSubtitle(text);
+  const chunks = planSubtitleChunks(cues);
+  if (chunks.length < 2) return;
+
+  const batches = chunks.map((chunk) => {
+    const lines = chunk.groups.flat();
+    const segments: string[][] = [];
+    let previousCue = -1;
+    for (const line of lines) {
+      if (line.cue !== previousCue) {
+        segments.push([String(segments.length + 1), cues[line.cue - 1].timeline]);
+        previousCue = line.cue;
+      }
+      segments.at(-1)!.push(line.text);
+    }
+    return { lines, text: segments.map((segment) => segment.join("\n")).join("\n\n") };
+  });
+  return { parts, batches };
 }
 
 export const VIETNAMESE_READING_SPEED = 17;

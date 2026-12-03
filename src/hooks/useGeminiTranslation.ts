@@ -11,7 +11,8 @@ import {
   TranslateResponse
 } from "../types";
 import type { DetectedTranslationMemory } from "../translationMemory";
-import { ApiResponseFormatError, parseJsonResponse } from "../utils/safeJson";
+import { requestStudioTranslation } from "../services/translationClient";
+import { ApiResponseFormatError } from "../utils/safeJson";
 
 export interface UseGeminiTranslationParams {
   sourceText: string;
@@ -68,6 +69,7 @@ export function useGeminiTranslation({
   const [translationExplanation, setTranslationExplanation] = useState("");
   const [storyInsight, setStoryInsight] = useState("");
   const [translateLoading, setTranslateLoading] = useState(false);
+  const [subtitleProgress, setSubtitleProgress] = useState("");
   const [translateError, setTranslateError] = useState("");
   const [isQuotaExhausted, setIsQuotaExhausted] = useState(false);
   const [retryCountdown, setRetryCountdown] = useState(0);
@@ -92,6 +94,7 @@ export function useGeminiTranslation({
     abortControllerRef.current = null;
     active?.abort();
     setTranslateLoading(false);
+    setSubtitleProgress("");
     setIsQuotaExhausted(false);
     setRetryCountdown(0);
   }, []);
@@ -120,13 +123,13 @@ export function useGeminiTranslation({
     if (autoRetryAttemptedRef.current) {
       setIsQuotaExhausted(false);
       setTranslateLoading(false);
-      setTranslateError("Máy chủ đang bận (hết hạn ngạch tạm thời). Vui lòng chờ một lát rồi bấm Thử lại.");
-      logApi("/api/translate", 429, "Auto-retry limit reached (1x) - đã dừng để tránh spam quota", "warn");
+      setTranslateError("Gemini vẫn chưa sẵn sàng. Hãy thử lại sau.");
+      logApi("/api/translate", "RETRY", "Đã dừng sau một lần thử lại tự động", "warn");
       return;
     }
     autoRetryAttemptedRef.current = true;
     setIsQuotaExhausted(true);
-    const count = seconds && seconds > 0 ? Math.min(seconds, 60) : 5;
+    const count = typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 5;
     setRetryCountdown(count);
   }, [logApi]);
 
@@ -147,6 +150,7 @@ export function useGeminiTranslation({
     abortControllerRef.current = controller;
 
     setTranslateLoading(true);
+    setSubtitleProgress("");
     setTranslateError("");
     setTranslatedText("");
     setTranslationExplanation("");
@@ -156,55 +160,40 @@ export function useGeminiTranslation({
     let quotaHit = false;
 
     try {
-      const response = await fetch("/api/translate", {
-        method: "POST",
-        signal: controller.signal,
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify({
-          text: sourceText,
-          sourceLang: "zh",
-          targetLang: "vi",
-          includeInsights,
-          updateStoryMemory,
-          style: translationStyle,
-          novelGenre,
-          novelPronoun: novelPronoun === "custom" ? customNovelPronoun : novelPronoun,
-          characterNames,
-          honorificTerms,
-          characterRelationships,
-          glossary,
-          recentCharacters,
-          storySummary,
-          storyName,
-          humanMode,
-          trendIntensity,
-          emotionalIntensity,
-          contentSafetyMode,
-          enableTtsEmotionTags,
-          enableStoryNarration
-        })
-      });
-
-      const data = await parseJsonResponse<TranslateResponse & {
-        error?: string;
-        code?: string;
-        retryAfter?: number;
-        cached?: boolean;
-      }>(response);
+      const { response, data } = await requestStudioTranslation({
+        text: sourceText,
+        sourceLang: "zh",
+        targetLang: "vi",
+        includeInsights,
+        updateStoryMemory,
+        style: translationStyle,
+        novelGenre,
+        novelPronoun: novelPronoun === "custom" ? customNovelPronoun : novelPronoun,
+        characterNames,
+        honorificTerms,
+        characterRelationships,
+        glossary,
+        recentCharacters,
+        storySummary,
+        storyName,
+        humanMode,
+        trendIntensity,
+        emotionalIntensity,
+        contentSafetyMode,
+        enableTtsEmotionTags,
+        enableStoryNarration
+      }, controller.signal, (part, total) => setSubtitleProgress(`Đang dịch phần ${part}/${total}…`));
       if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errText = String(data.error || "");
       const isDailyExhausted =
+        data.code === "GEMINI_DAILY_QUOTA" ||
         errText.includes("1,500 lượt/ngày") ||
         errText.includes("hết lượt/ngày") ||
         errText.includes("hết giới hạn 1,500");
 
       if (isDailyExhausted) {
-        logApi("/api/translate", 429, "Hết hạn ngạch ngày (1,500 lượt/ngày)", "error");
-        setTranslateError(data.error || "Tài khoản API Key đã dùng hết 1,500 lượt/ngày của gói miễn phí hôm nay. Hạn ngạch sẽ được Google tự động làm mới vào ngày mai.");
+        logApi("/api/translate", 429, "Gemini báo hết hạn ngạch ngày", "error");
+        setTranslateError(errText || "Gemini báo hết hạn ngạch ngày. Kiểm tra hạn ngạch của dự án trong Google AI Studio.");
         return;
       }
 
@@ -212,17 +201,7 @@ export function useGeminiTranslation({
         response.status === 429 ||
         response.status === 503 ||
         data.code === "RESOURCE_EXHAUSTED" ||
-        data.code === "SERVER_OVERLOADED" ||
-        String(data.error).includes("SERVER_OVERLOADED") ||
-        String(data.error).includes("RESOURCE_EXHAUSTED") ||
-        String(data.error).includes("503") ||
-        String(data.error).includes("UNAVAILABLE") ||
-        String(data.error).includes("high demand") ||
-        String(data.error).includes("quá tải") ||
-        String(data.error).includes("Quota exceeded") ||
-        String(data.error).toLowerCase().includes("rate limit") ||
-        String(data.error).toLowerCase().includes("quota limit") ||
-        String(data.error).includes("exhausted");
+        data.code === "SERVER_OVERLOADED";
 
       if (isExhausted) {
         logApi("/api/translate", response.status || 503, `Máy chủ AI bận/tải cao - Đang chuẩn bị thử lại sau ${data.retryAfter || 4}s`, "warn");
@@ -232,8 +211,10 @@ export function useGeminiTranslation({
       }
 
       if (!response.ok) {
-        logApi("/api/translate", response.status, data.error || "Error", "error");
-        throw new Error(data.error || "Gặp sự cố kết nối dịch thuật.");
+        const message = errText || "Gặp sự cố kết nối dịch thuật.";
+        logApi("/api/translate", response.status, message, "error");
+        setTranslateError(message);
+        return;
       }
 
       if (data.status === "success") {
@@ -284,19 +265,6 @@ export function useGeminiTranslation({
     } catch (err: any) {
       if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errMessage = err.message || "";
-      const isHardQuota =
-        errMessage.includes("Bạn đã vượt quá giới hạn") ||
-        errMessage.includes("hạn ngạch") ||
-        errMessage.includes("hết lượt sử dụng") ||
-        errMessage.includes("tài khoản API Key") ||
-        errMessage.includes("Google AI Studio");
-
-      if (isHardQuota) {
-        logApi("/api/translate", 429, "Hard Quota Exhausted - Drained API key detected", "error");
-        setTranslateError(errMessage || "Tài khoản API Key của bạn đã hết giới hạn sử dụng trong ngày.");
-        return;
-      }
-
       if (err instanceof ApiResponseFormatError && err.retryable) {
         const retrySecs = err.retryAfter || 5;
         logApi("/api/translate", err.status || 503, `Máy chủ đang phản hồi chậm/khởi động lại - Tự thử lại sau ${retrySecs}s`, "warn");
@@ -305,30 +273,12 @@ export function useGeminiTranslation({
         return;
       }
 
-      const isExhausted =
-        errMessage.includes("503") ||
-        errMessage.includes("UNAVAILABLE") ||
-        errMessage.includes("high demand") ||
-        errMessage.includes("quá tải") ||
-        errMessage.includes("RESOURCE_EXHAUSTED") ||
-        errMessage.includes("429") ||
-        errMessage.includes("Quota exceeded") ||
-        errMessage.includes("limit") ||
-        errMessage.includes("exhausted");
-
-      if (isExhausted) {
-        const secMatch = errMessage.match(/Please retry in ([\d\.]+)s/i) || errMessage.match(/retry after ([\d\.]+)s/i);
-        const suggestedSecs = secMatch ? Math.ceil(parseFloat(secMatch[1])) : 4;
-        logApi("/api/translate", 503, `Máy chủ AI bận/tải cao - Đang chuẩn bị thử lại sau ${suggestedSecs}s`, "warn");
-        quotaHit = true;
-        startRetryTimer(suggestedSecs);
-      } else {
-        logApi("/api/translate", "NET_ERR", errMessage || "Translation failed", "error");
-        setTranslateError(errMessage || "Đã xảy ra lỗi dịch thuật. Hãy thử lại.");
-      }
+      logApi("/api/translate", "NET_ERR", errMessage || "Translation failed", "error");
+      setTranslateError(errMessage || "Đã xảy ra lỗi dịch thuật. Hãy thử lại.");
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
+        setSubtitleProgress("");
         if (!quotaHit) setTranslateLoading(false);
       }
     }
@@ -396,6 +346,7 @@ export function useGeminiTranslation({
     storyInsight,
     setStoryInsight,
     translateLoading,
+    subtitleProgress,
     translateError,
     setTranslateError,
     isQuotaExhausted,

@@ -35,6 +35,7 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
   storyInsight: string;
   setStoryInsight: (insight: string) => void;
   translateLoading: boolean;
+  subtitleProgress: string;
   translateError: string;
   setTranslateError: (error: string) => void;
   isQuotaExhausted: boolean;
@@ -62,7 +63,7 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
 export function TranslationPanel({
   activeTab, setActiveTab, ready, storySaveStatus, onRetryStorySave, sourceText, setSourceText, translationStyle, setTranslationStyle,
   translatedText, setTranslatedText, translationExplanation, setTranslationExplanation, storyInsight, setStoryInsight,
-  translateLoading, translateError, setTranslateError, isQuotaExhausted, retryCountdown,
+  translateLoading, subtitleProgress, translateError, setTranslateError, isQuotaExhausted, retryCountdown,
   onTranslate, onStopTranslate, onImmediateRetry, includeInsights, setIncludeInsights,
   humanMode, setHumanMode, trendIntensity, setTrendIntensity, emotionalIntensity, setEmotionalIntensity,
   contentSafetyMode, setContentSafetyMode, enableTtsEmotionTags, setEnableTtsEmotionTags, enableStoryNarration,
@@ -226,7 +227,7 @@ export function TranslationPanel({
                     <div>
                       {translateLoading && <LoaderCircle className="animate-spin" size={19} />}
                       {isQuotaExhausted ? `Đang chờ thử lại sau ${retryCountdown}s` :
-                        translateLoading ? "Đang dịch sang tiếng Việt…" : "Bản dịch sẽ xuất hiện ở đây"}
+                        translateLoading ? subtitleProgress || "Đang dịch sang tiếng Việt…" : "Bản dịch sẽ xuất hiện ở đây"}
                     </div>
                   </div>
                 )}
