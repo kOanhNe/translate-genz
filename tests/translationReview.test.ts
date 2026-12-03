@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  chineseGrammarHints, getReviewChanges, isCopiedChinese, readReviewedSubtitles, readReviewedText, readTranslationJson, TranslationOutputError
+  chineseGrammarHints, chineseNaturalTermHints, findResidualHan, getReviewChanges, hasResidualHan, isCopiedChinese, readReviewedSubtitles, readReviewedText, readTranslationJson, TranslationOutputError
 } from "../src/translationReview";
 import { chineseVietnameseQuality } from "./fixtures/chineseVietnameseQuality";
 import { contentToneInstruction, groundedSlang, trendPassages, trendToneInstruction } from "../src/translationTone";
@@ -149,3 +149,20 @@ test("adds focused grammar cues for questions, near misses and traditional Chine
   assert.match(chineseGrammarHints("不是答應過我嗎？"), /câu hỏi/);
   assert.equal(chineseGrammarHints("你好。"), "");
 });
+
+test("detects even a single leftover Chinese or obfuscated Hangul character in Vietnamese output while respecting allowed glossary tokens", () => {
+  const leaked = "Cô đẹp thật sự. Gương mặt nhỏ bằng bàn tay, làn da trắng đến mức透 quang.";
+  assert.deepEqual(findResidualHan(leaked), ["透"]);
+  assert.equal(hasResidualHan(leaked), true);
+  assert.deepEqual(findResidualHan("Ngày mai 놖 đưa anh ấy đi."), ["놖"]);
+  assert.equal(hasResidualHan("Cô đẹp thật sự. Làn da trắng đến mức trong suốt."), false);
+  assert.equal(hasResidualHan("Tấm bia khắc chữ 道 cổ.", ["道"]), false);
+});
+
+test("injects natural Vietnamese anti-calque hints for opaque Chinese compound terms like 黑戶", () => {
+  const hints = chineseNaturalTermHints("系統，놖明꽭帶他去哪找工作啊？꾨其他現在還是個黑戶，應該不好找吧");
+  assert.match(hints, /không có thân phận hợp pháp/);
+  assert.match(hints, /KHÔNG dịch 'hộ đen'/);
+  assert.equal(chineseNaturalTermHints("今天天气不错。"), "");
+});
+

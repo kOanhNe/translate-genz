@@ -12,7 +12,7 @@ import crypto from "crypto";
 import { createTranslationMemory } from "./src/translationMemory.ts";
 import { RECENT_VIETNAMESE_TRENDS } from "./src/recentVietnameseTrends.ts";
 import {
-  chineseGrammarHints, isCopiedChinese, readTranslationJson,
+  chineseGrammarHints, chineseNaturalTermHints, findResidualHan, hasResidualHan, isCopiedChinese, readTranslationJson,
   STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ModelTranslationOutput
 } from "./src/translationReview.ts";
 import { allowsTrends, contentToneInstruction, groundedSlang, isPeriodSetting, trendPassages, trendToneInstruction } from "./src/translationTone.ts";
@@ -129,7 +129,7 @@ function normalizeModelParams<T extends { model?: string; config?: Record<string
   if (!params.config || !model.startsWith("gemini-4-")) return { ...params, model };
   const { temperature: _t, topP: _p, topK: _k, candidateCount: _c, ...restConfig } = params.config;
   if (!restConfig.thinkingConfig) {
-    restConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+    restConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
   }
   return { ...params, model, config: restConfig };
 }
@@ -191,23 +191,36 @@ function formatAiErrorMessage(rawError: any): string {
 
 async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDelay = 1000) {
   let attempt = 0;
-  const maxAttempts = 8;
+  const maxAttempts = 4;
   params.model = getHealthyModel(params.model);
   const signal: AbortSignal | undefined = params.config?.abortSignal;
+  const perAttemptTimeoutMs = 40_000;
 
   while (true) {
     signal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(perAttemptTimeoutMs);
+    const attemptSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     try {
-      const response = await ai.models.generateContent(normalizeModelParams(params));
+      const attemptParams = normalizeModelParams({
+        ...params,
+        config: {
+          ...(params.config || {}),
+          abortSignal: attemptSignal
+        }
+      });
+      const response = await ai.models.generateContent(attemptParams);
       if (params.model) modelCooldownUntil.delete(params.model);
       return response;
     } catch (error: any) {
-      signal?.throwIfAborted();
+      if (signal?.aborted) throw error;
       attempt++;
-      const errStr = String(error?.message || error?.stack || error || "");
+      const timedOut = timeoutSignal.aborted;
+      const errStr = timedOut
+        ? `Request timeout after ${perAttemptTimeoutMs}ms`
+        : String(error?.message || error?.stack || error || "");
       const currentModel = params.model || DEFAULT_GEMINI_MODEL;
 
-      let retrySeconds = 5;
+      let retrySeconds = 3;
       const secMatch = errStr.match(/retry in ([\d\.]+)s/i) || errStr.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
       if (secMatch) {
         retrySeconds = Math.ceil(parseFloat(secMatch[1]));
@@ -226,7 +239,7 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
                                     errStr.toLowerCase().includes("per day")) &&
                                     !isPerModelDailyLimit;
       if (isDailyQuotaExhausted) {
-        console.error(`[Gemini API Hard Quota Limit] Daily limit reached.`);
+        console.warn(`[Gemini API Hard Quota Limit] Daily limit reached.`);
         throw new Error("Bạn đã dùng hết giới hạn lượt/ngày của API Key miễn phí hôm nay. Hạn ngạch sẽ được Google tự động làm mới vào ngày mai.");
       }
 
@@ -237,7 +250,8 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
                            errStr.toLowerCase().includes("quota exceeded") ||
                            errStr.toLowerCase().includes("rate limit");
       const isModelNotFound = errStr.includes("404") || errStr.includes("NOT_FOUND") || errStr.includes("is not found");
-      const isTransientNetwork = errStr.toLowerCase().includes("fetch failed") ||
+      const isTransientNetwork = timedOut ||
+                                 errStr.toLowerCase().includes("fetch failed") ||
                                  errStr.toLowerCase().includes("timeout") ||
                                  errStr.toLowerCase().includes("undici") ||
                                  errStr.toLowerCase().includes("socket") ||
@@ -250,10 +264,9 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
       if (isModelNotFound) {
         console.warn(`[Gemini API] Model ${currentModel} not available (404). Disabling for 24h.`);
         modelCooldownUntil.set(currentModel, Date.now() + 24 * 3600 * 1000);
-      } else if (isDemandOverloaded) {
-        // High Demand 503: Set 45-second cooldown so subsequent chunks seamlessly use healthy models
-        const cd = 45 * 1000;
-        console.warn(`[Gemini API] Model ${currentModel} is experiencing high demand (503). Setting temporary cooldown for ${cd}ms.`);
+      } else if (isDemandOverloaded || timedOut) {
+        const cd = 30 * 1000;
+        console.warn(`[Gemini API] Model ${currentModel} is experiencing high demand / timeout (${timedOut ? "timeout" : "503"}). Setting temporary cooldown for ${cd}ms.`);
         modelCooldownUntil.set(currentModel, Date.now() + cd);
       } else if (isQuotaLimit && !isPerModelDailyLimit) {
         const cd = Math.max(retrySeconds, 15) * 1000;
@@ -262,8 +275,8 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
       }
 
       if (attempt >= maxAttempts) {
-        console.error(`[Gemini API Status] All models and retries exhausted (${attempt} attempts).`);
-        if (isDemandOverloaded) {
+        console.warn(`[Gemini API Status] All models and retries exhausted (${attempt} attempts).`);
+        if (isDemandOverloaded || timedOut) {
           throw new Error("Mô hình AI đang quá tải tạm thời (503 High Demand). Hệ thống đã tự động thử các cụm máy chủ dự phòng nhưng tất cả đều đang chịu tải cao. Vui lòng thử lại sau giây lát.");
         }
         throw error;
@@ -298,15 +311,15 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: any, initialDel
 
       if (nextModel && nextModel !== currentModel) {
         const isHealthy = !modelCooldownUntil.has(nextModel) || modelCooldownUntil.get(nextModel)! <= Date.now();
-        const waitMs = isHealthy ? 0 : Math.min(Math.max(retrySeconds * 1000, 2000), 10000);
+        const waitMs = isHealthy ? 0 : Math.min(Math.max(retrySeconds * 1000, 1500), 4000);
         console.log(`[Gemini API Router] Switching from ${currentModel} to alternate model: ${nextModel} (waiting ${waitMs}ms)`);
         params.model = nextModel;
         if (waitMs) await wait(waitMs, undefined, { signal });
         continue;
       }
 
-      let delay = initialDelay * Math.pow(1.4, attempt - 1) * (1 + Math.random() * 0.3);
-      if (delay > 6000) delay = 6000;
+      let delay = initialDelay * Math.pow(1.4, attempt - 1) * (1 + Math.random() * 0.25);
+      if (delay > 4000) delay = 4000;
       if (delay < 1000) delay = 1000;
 
       console.log(`[Gemini API Status] Transient error on ${currentModel} (attempt ${attempt}/${maxAttempts}). Retrying in ${Math.round(delay)}ms...`);
@@ -1022,9 +1035,10 @@ function buildTranslationStyleInstruction(params: {
 
 [THỨ TỰ ƯU TIÊN — ÁP DỤNG CHO MỌI VĂN PHONG]
 1. Hiểu trọn nguyên tác trước: ai làm gì, với ai, vì sao, quan hệ, hàm ý mỉa mai/hài hước và điểm nhìn của từng câu. Giữ đủ sự kiện, ý phủ định, câu hỏi, cường độ cảm xúc và thành ngữ theo nghĩa tiếng Việt tự nhiên.
-2. Diễn đạt lại bằng tiếng Việt sáng rõ, mạch lạc, dễ hiểu ngay lần đọc đầu tiên (tuyệt đối không dịch word-by-word hay giữ cấu trúc câu tiếng Trung gượng ép). Giữ tên, vai vế và cách gọi đã lưu. Khi chủ thể đã rõ ở câu liền trước, dùng ngôi ba hoặc lược chủ ngữ tự nhiên.
+2. Diễn đạt lại bằng tiếng Việt sáng rõ, mạch lạc, thuận tai như người Việt nói thật — người đọc không biết tiếng Trung vẫn hiểu ngay 100% ở lần đọc đầu tiên. TUYỆT ĐỐI CẤM dịch word-by-word, dịch Hán-Việt thô kiểu QT hay ghép từng chữ tối nghĩa! Mọi từ ghép đời sống/khẩu ngữ Trung Quốc PHẢI chuyển sang nghĩa tiếng Việt dễ hiểu (ví dụ: 黑户/黑戶 → “người không có thân phận hợp pháp / không có giấy tờ tùy thân”, CẤM dịch “hộ đen”; 吃软饭 → “ăn bám vợ/bạn gái”, CẤM dịch “ăn cơm mềm”; 白眼狼 → “kẻ vô ơn”, CẤM dịch “sói mắt trắng”; 放鸽子 → “cho leo cây”; 炒鱿鱼 → “đuổi việc”; 社死 → “quê muốn độn thổ”). Giữ tên, vai vế và cách gọi đã lưu. Khi chủ thể đã rõ ở câu liền trước, dùng ngôi ba hoặc lược chủ ngữ tự nhiên.
 3. Áp dụng đúng văn phong và độ bắt trend đã chọn. Câu bi thương hoặc trang trọng giữ nguyên sắc thái.
-4. Đọc lại và đối chiếu với nguyên tác để giữ nguyên ý, người nói, mốc thời gian và mọi chi tiết. Chỉ trả bản dịch cuối.`;
+4. Đọc lại và đối chiếu với nguyên tác để giữ nguyên ý, người nói, mốc thời gian và mọi chi tiết. Tự kiểm tra xem câu tiếng Việt có chỗ nào nghe kỳ cục, cứng hay sặc mùi Hán-Việt thô không — nếu có thì viết lại cho mượt. Chỉ trả bản dịch cuối.
+5. TUYỆT ĐỐI KHÔNG ĐỂ SÓT CHỮ HÁN / KÝ TỰ LẠ: Mọi chữ tiếng Trung (kể cả 1 chữ lẻ ghép với tiếng Việt kiểu “trắng đến mức透 quang” thay vì “trắng đến mức trong suốt / trắng bật sáng”, từ tượng thanh, địa danh, tên nhân vật) PHẢI được chuyển 100% sang chữ Quốc ngữ tiếng Việt. Nếu bản raw tiếng Trung có lẫn ký tự mã hóa chống copy (như chữ Hàn “놖”, “꽭” hay ký tự lạ “꾨” thay cho chữ Hán như “놖明꽭” = “我明天”, “꾨其” = “尤其”), hãy tự suy luận đúng chữ theo ngữ cảnh để dịch trọn nghĩa tiếng Việt tự nhiên và TUYỆT ĐỐI KHÔNG chép bất kỳ ký tự lạ hay dấu câu tiếng Trung (。，、「」) nào sang bản dịch.`;
 
     instructions += trendToneInstruction(style, trendIntensity ?? "bold", novelGenre) + contentToneInstruction(contentSafetyMode);
 
@@ -1324,17 +1338,106 @@ app.post("/api/translate", async (req, res) => {
     }
 
     const instructionFor = (segment: string, neighboringText = "") => systemInstruction +
-      (isChineseToVietnamese ? chineseGrammarHints(segment) : "") +
+      (isChineseToVietnamese ? chineseGrammarHints(segment) + chineseNaturalTermHints(segment) : "") +
       trendGuideFor(segment) +
       memory.prompt(segment, `${neighboringText}\n${typeof storySummary === "string" ? storySummary.slice(-500) : ""}`);
 
-    function validateTextResult(result: ModelTranslationOutput, source: string) {
+    const allowedHanTokens = new Set<string>();
+    for (const list of [characterNames, honorificTerms, glossary]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        const mapped = typeof item?.mapped === "string" ? item.mapped.trim() : "";
+        if (mapped && /\p{Script=Han}/u.test(mapped)) allowedHanTokens.add(mapped);
+      }
+    }
+
+    async function repairResidualHanLines(
+      source: string,
+      leakedItems: { id: number; text: string; lineSource?: string; leftoverHan: string[] }[]
+    ): Promise<Map<number, string>> {
+      const response = await generateContentWithRetry(ai, {
+        model: getHealthyModel(),
+        contents: JSON.stringify({
+          sourceExcerpt: source.slice(0, 8000),
+          linesToFix: leakedItems
+        }),
+        config: {
+          abortSignal: signal,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            "Bạn là biên tập viên tiếng Việt chuyên sửa lỗi dịch còn sót chữ Hán.\n" +
+            "- Chỉ thay thế các chữ Hán / cụm tiếng Trung còn sót trong từng dòng của `linesToFix` bằng tiếng Việt tự nhiên, chuẩn nghĩa theo `sourceExcerpt` và giữ đúng văn phong hiện có.\n" +
+            "- Ví dụ: “làn da trắng đến mức透 quang” → “làn da trắng đến mức trong suốt” (hoặc “trắng đến mức phát sáng”).\n" +
+            "- GIỮ NGUYÊN phần tiếng Việt đã dịch ổn, giữ nguyên thẻ cảm xúc `[...]`, thẻ phụ đề (`<i>`, `<b>`, `{\\an8}`, `- `, `♪`) và cấu trúc dòng. Mỗi mục trả về một dòng duy nhất (không xuống dòng) và TUYỆT ĐỐI KHÔNG CÒN BẤT KỲ CHỮ HÁN NÀO.",
+          temperature: 0.2,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              fixes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.INTEGER },
+                    text: { type: Type.STRING }
+                  },
+                  required: ["id", "text"]
+                }
+              }
+            },
+            required: ["fixes"]
+          }
+        }
+      });
+
+      const parsed = readTranslationJson<{ fixes?: { id: number; text?: string }[] }>(response);
+      const map = new Map<number, string>();
+      for (const fix of Array.isArray(parsed.fixes) ? parsed.fixes : []) {
+        const id = Number(fix?.id);
+        const textVal = typeof fix?.text === "string" ? fix.text.trim() : "";
+        if (Number.isInteger(id) && textVal && !/[\r\n]/.test(textVal)) {
+          map.set(id, textVal);
+        }
+      }
+      return map;
+    }
+
+    async function repairResidualHanText(translated: string, source: string): Promise<string> {
+      if (targetLang !== "vi" || !hasResidualHan(translated, allowedHanTokens)) return translated;
+      const lines = translated.split("\n");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const leaked = lines
+          .map((line, index) => ({ id: index, text: line, leftoverHan: findResidualHan(line, allowedHanTokens) }))
+          .filter((item) => item.leftoverHan.length > 0);
+        if (!leaked.length) break;
+        try {
+          console.info(`[Residual Han Repair] Fixing ${leaked.length} line(s) with leftover Chinese chars (attempt ${attempt + 1}).`);
+          const fixes = await repairResidualHanLines(source, leaked);
+          let improved = false;
+          for (const item of leaked) {
+            const fixed = fixes.get(item.id);
+            if (fixed && findResidualHan(fixed, allowedHanTokens).length < item.leftoverHan.length) {
+              lines[item.id] = fixed;
+              improved = true;
+            }
+          }
+          if (!improved) break;
+        } catch (err) {
+          console.warn("[Residual Han Repair] Skipped after error:", (err as Error)?.message || err);
+          break;
+        }
+      }
+      return lines.join("\n");
+    }
+
+    async function validateTextResult(result: ModelTranslationOutput, source: string) {
       const translated = typeof result.translatedText === "string" ? result.translatedText.trim() : "";
       if (!translated) throw new TranslationOutputError("Gemini trả bản dịch trống. Hãy thử lại.");
-      result.translatedText = translated;
-      if (isChineseToVietnamese && isCopiedChinese(source, result.translatedText)) {
+      if (isChineseToVietnamese && isCopiedChinese(source, translated)) {
         throw new TranslationOutputError("Gemini trả lại đoạn tiếng Trung chưa dịch. Hãy thử lại.");
       }
+      result.translatedText = await repairResidualHanText(translated, source);
       return result;
     }
 
@@ -1436,6 +1539,31 @@ app.post("/api/translate", async (req, res) => {
           if (isChineseToVietnamese && translatedLines.some((line) => isCopiedChinese(line.source, resMap.get(line.id)!))) {
             throw new TranslationOutputError(`Phụ đề phần ${i + 1}/${totalChunks} còn lời thoại tiếng Trung chưa dịch. Hãy thử lại.`);
           }
+          if (targetLang === "vi") {
+            const leakedSubtitles = translatedLines
+              .map((line) => ({
+                id: line.id,
+                lineSource: line.source,
+                text: resMap.get(line.id)!,
+                leftoverHan: findResidualHan(resMap.get(line.id)!, allowedHanTokens)
+              }))
+              .filter((item) => item.leftoverHan.length > 0);
+            if (leakedSubtitles.length > 0) {
+              try {
+                console.info(`[Residual Han Repair] Fixing ${leakedSubtitles.length} subtitle line(s) in chunk ${i + 1}/${totalChunks}.`);
+                const fixes = await repairResidualHanLines(chunkSource, leakedSubtitles);
+                for (const item of leakedSubtitles) {
+                  const fixed = fixes.get(item.id);
+                  if (fixed && preservesSubtitleLine(item.lineSource, fixed) &&
+                      findResidualHan(fixed, allowedHanTokens).length < item.leftoverHan.length) {
+                    resMap.set(item.id, fixed);
+                  }
+                }
+              } catch (err) {
+                console.warn("[Residual Han Repair] Subtitle repair skipped after error:", (err as Error)?.message || err);
+              }
+            }
+          }
 
           for (const [id, translated] of resMap) parts[chunkLines[id].index] = translated;
           prevPairs = chunkLines.slice(-4).map((line, index) => ({
@@ -1523,7 +1651,7 @@ app.post("/api/translate", async (req, res) => {
             }
           });
 
-          const chunkResult = validateTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal);
+          const chunkResult = await validateTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal);
           memory.learn(chunkResult, chunkTextVal, chunkResult.translatedText);
           results.push({ chunkResult });
         }
@@ -1580,7 +1708,7 @@ app.post("/api/translate", async (req, res) => {
         }
       });
 
-      const result = validateTextResult(readTranslationJson<ModelTranslationOutput>(response), text);
+      const result = await validateTextResult(readTranslationJson<ModelTranslationOutput>(response), text);
       finalTranslatedText = result.translatedText || "";
       finalExplanation = result.explanation || "";
       if (typeof finalTranslatedText === "string") memory.learn(result, text, finalTranslatedText);
@@ -1606,13 +1734,14 @@ app.post("/api/translate", async (req, res) => {
       storyInsight: finalStoryInsight || "",
       plotSummaryUpdate: finalPlotSummaryUpdate || ""
     };
-    cacheTranslation(cacheKey, result);
+    if (targetLang !== "vi" || !hasResidualHan(finalTranslatedText, allowedHanTokens)) {
+      cacheTranslation(cacheKey, result);
+    }
     res.json(result);
 
   } catch (error: any) {
     if (signal.aborted) return;
     if (error instanceof TranslationOutputError) return res.status(502).json({ error: error.message });
-    console.error("Lỗi dịch thuật:", error);
     const errStr = String(error?.message || error?.stack || error || "");
     const isOverloaded = errStr.includes("503") || errStr.includes("UNAVAILABLE") ||
                          errStr.includes("high demand") || errStr.includes("overload") || errStr.includes("quá tải");
@@ -1620,7 +1749,12 @@ app.post("/api/translate", async (req, res) => {
                     errStr.includes("Quota exceeded") || errStr.includes("limit") || errStr.includes("exhausted");
 
     const isTransientBusy = isOverloaded || isQuota;
-    let retryAfter = isOverloaded ? 3 : 5;
+    if (isTransientBusy) {
+      console.warn(`[Translate Busy ${isOverloaded ? 503 : 429}]`, errStr.slice(0, 240));
+    } else {
+      console.error("Lỗi dịch thuật:", error);
+    }
+    let retryAfter = isOverloaded ? 4 : 5;
     if (isQuota) {
       const secMatch = errStr.match(/Please retry in ([\d\.]+)s/i);
       if (secMatch) {
@@ -1637,6 +1771,23 @@ app.post("/api/translate", async (req, res) => {
       retryAfter: isTransientBusy ? retryAfter : undefined
     });
   }
+});
+
+// Ensure any unmatched /api/* route or Express middleware error ALWAYS returns JSON (never <!doctype html>)
+app.all("/api/*", (_req, res) => {
+  res.status(404).json({ error: "Không tìm thấy đường dẫn API yêu cầu." });
+});
+
+app.use("/api", (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const status = typeof err?.status === "number" && err.status >= 400 && err.status < 600 ? err.status : 500;
+  if (status >= 500) console.error("[API Middleware Error]", err);
+  res.status(status).json({
+    error: status === 413
+      ? "Dữ liệu gửi lên quá lớn. Hãy chia nhỏ văn bản rồi dịch lại."
+      : status === 400
+        ? "Dữ liệu yêu cầu không hợp lệ."
+        : "Máy chủ gặp sự cố xử lý yêu cầu. Vui lòng thử lại."
+  });
 });
 
 async function startServer() {

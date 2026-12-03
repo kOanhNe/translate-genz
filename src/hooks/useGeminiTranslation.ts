@@ -11,6 +11,7 @@ import {
   TranslateResponse
 } from "../types";
 import type { DetectedTranslationMemory } from "../translationMemory";
+import { ApiResponseFormatError, parseJsonResponse } from "../utils/safeJson";
 
 export interface UseGeminiTranslationParams {
   sourceText: string;
@@ -158,7 +159,11 @@ export function useGeminiTranslation({
       const response = await fetch("/api/translate", {
         method: "POST",
         signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
         body: JSON.stringify({
           text: sourceText,
           sourceLang: "zh",
@@ -184,7 +189,7 @@ export function useGeminiTranslation({
         })
       });
 
-      const data = await response.json();
+      const data = await parseJsonResponse<any>(response);
       if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errText = String(data.error || "");
       const isDailyExhausted =
@@ -273,6 +278,14 @@ export function useGeminiTranslation({
       if (isHardQuota) {
         logApi("/api/translate", 429, "Hard Quota Exhausted - Drained API key detected", "error");
         setTranslateError(errMessage || "Tài khoản API Key của bạn đã hết giới hạn sử dụng trong ngày.");
+        return;
+      }
+
+      if (err instanceof ApiResponseFormatError && err.retryable) {
+        const retrySecs = err.retryAfter || 5;
+        logApi("/api/translate", err.status || 503, `Máy chủ đang phản hồi chậm/khởi động lại - Tự thử lại sau ${retrySecs}s`, "warn");
+        quotaHit = true;
+        startRetryTimer(retrySecs);
         return;
       }
 

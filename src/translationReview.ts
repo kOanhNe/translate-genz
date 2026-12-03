@@ -54,6 +54,24 @@ export function isCopiedChinese(source: string, translated: string): boolean {
   return (original.match(/\p{Script=Han}/gu)?.length || 0) >= 6 && original === key(translated);
 }
 
+const FOREIGN_RAW_SCRIPT = /[\p{Script=Han}\p{Script=Hangul}]+/gu;
+
+export function findResidualHan(translated: string, allowedHanTokens: Iterable<string> = []): string[] {
+  let cleaned = translated;
+  const tokens = [...allowedHanTokens]
+    .map((token) => token.trim())
+    .filter((token) => /[\p{Script=Han}\p{Script=Hangul}]/u.test(token))
+    .sort((a, b) => b.length - a.length);
+  for (const token of tokens) {
+    cleaned = cleaned.split(token).join("");
+  }
+  return cleaned.match(FOREIGN_RAW_SCRIPT) || [];
+}
+
+export function hasResidualHan(translated: string, allowedHanTokens: Iterable<string> = []): boolean {
+  return findResidualHan(translated, allowedHanTokens).length > 0;
+}
+
 const CHINESE_GRAMMAR = [
   { pattern: /不是[^。！？\n]{0,55}(?:吗|嗎)[？?]?/u, note: "不是…吗 thường là hỏi xác nhận hoặc chất vấn. Giữ dạng câu hỏi và đừng biến thành lời phủ nhận." },
   { pattern: /(?:不是不|并非不|並非不|不是[^。！？\n]{0,35}而是)/u, note: "Giữ phạm vi của từng phủ định. Xác định ý nào bị bác bỏ, ý nào được khẳng định hoặc dùng để giải thích." },
@@ -65,6 +83,52 @@ const CHINESE_GRAMMAR = [
 export function chineseGrammarHints(source: string): string {
   const notes = CHINESE_GRAMMAR.filter(({ pattern }) => pattern.test(source)).slice(0, 3);
   return notes.length ? "\n[ĐIỂM NGỮ PHÁP CẦN SOI TRONG ĐOẠN NÀY]\n" + notes.map(({ note }) => "- " + note).join("\n") + "\n" : "";
+}
+
+const CHINESE_NATURAL_TERMS: { pattern: RegExp; hint: string }[] = [
+  { pattern: /黑[户戶]/u, hint: "黑户/黑戶 → người không có giấy tờ tùy thân / không có thân phận hợp pháp / chưa có hộ khẩu (TUYỆT ĐỐI KHÔNG dịch 'hộ đen')." },
+  { pattern: /透光/u, hint: "透光 (khi tả da) → trắng trong suốt / trắng bật sáng (KHÔNG dịch 'thấu quang' hay để sót chữ 透)." },
+  { pattern: /吃[软軟][饭飯]/u, hint: "吃软饭 → ăn bám (vợ/bạn gái/phụ nữ) (KHÔNG dịch 'ăn cơm mềm')." },
+  { pattern: /白眼狼/u, hint: "白眼狼 → kẻ vô ơn bội nghĩa / đồ ăn cháo đá bát (KHÔNG dịch 'sói mắt trắng')." },
+  { pattern: /冤大[头頭]/u, hint: "冤大头 → người chịu thiệt oan / kẻ bị vặt lông, dắt mũi (KHÔNG dịch 'đầu to oan')." },
+  { pattern: /工具人/u, hint: "工具人 → kẻ sai vặt / người bị lợi dụng làm không công (KHÔNG dịch 'người công cụ')." },
+  { pattern: /碰瓷/u, hint: "碰瓷 → ăn vạ / cố tình dàn cảnh đòi bồi thường (KHÔNG dịch 'đụng sứ')." },
+  { pattern: /[画畫]大[饼餅]/u, hint: "画大饼 → hứa hão / vẽ bánh hứa suông (KHÔNG dịch 'vẽ bánh lớn')." },
+  { pattern: /背[锅鍋]/u, hint: "背锅 → chịu trận thay / gánh tội oan (tránh dịch thô 'cõng nồi')." },
+  { pattern: /甩[锅鍋]/u, hint: "甩锅 → đùn đẩy trách nhiệm / đổ vấy lỗi cho người khác (tránh dịch thô 'quăng nồi')." },
+  { pattern: /小黑屋/u, hint: "小黑屋 → phòng biệt giam / phòng tối / bị khóa bài hoặc khóa tài khoản (KHÔNG dịch 'nhà đen nhỏ')." },
+  { pattern: /黑粉/u, hint: "黑粉 → anti-fan (KHÔNG dịch 'phấn đen')." },
+  { pattern: /水[军軍]/u, hint: "水军 → đội quân bình luận thuê / seeder ảo (KHÔNG dịch 'thủy quân')." },
+  { pattern: /[绿綠]帽子/u, hint: "绿帽子 → bị cắm sừng (KHÔNG dịch 'đội mũ xanh')." },
+  { pattern: /[马馬][后後]炮/u, hint: "马后炮 → nói vuốt đuôi / chuyện xong rồi mới lên giọng (KHÔNG dịch 'pháo sau ngựa')." },
+  { pattern: /二百五/u, hint: "二百五 → đồ ngốc / kẻ dở hơi (KHÔNG dịch 'hai trăm năm mươi')." },
+  { pattern: /[单單]身狗/u, hint: "单身狗 → dân FA / người độc thân (KHÔNG dịch 'chó độc thân')." },
+  { pattern: /拉黑/u, hint: "拉黑 → chặn liên lạc / block (KHÔNG dịch 'kéo đen')." },
+  { pattern: /蹭[热熱]度/u, hint: "蹭热度 → ké fame / bám nhiệt (KHÔNG dịch 'cọ nhiệt độ')." },
+  { pattern: /打[酱醬]油/u, hint: "打酱油 → chỉ đứng xem góp vui / không liên quan (KHÔNG dịch 'mua nước tương' khi dùng nghĩa bóng)." },
+  { pattern: /放[鸽鴿]子/u, hint: "放鸽子 → cho leo cây / bùng kèo (KHÔNG dịch 'thả chim bồ câu' khi dùng nghĩa bóng)." },
+  { pattern: /炒[鱿魷][鱼魚]/u, hint: "炒鱿鱼 → bị sa thải / đuổi việc (KHÔNG dịch 'xào mực' khi nói về công việc)." },
+  { pattern: /拍[马馬]屁/u, hint: "拍马屁 → nịnh bợ / bợ đỡ (KHÔNG dịch 'vỗ mông ngựa')." },
+  { pattern: /穿小鞋/u, hint: "穿小鞋 → chơi xấu ngầm / gây khó dễ sau lưng (KHÔNG dịch 'đi giày nhỏ')." },
+  { pattern: /[开開]小差/u, hint: "开小差 → lơ đãng / mất tập trung / trốn việc (KHÔNG dịch 'mở sai nhỏ')." },
+  { pattern: /喝西北[风風]/u, hint: "喝西北风 → chết đói / chẳng có gì mà ăn (KHÔNG dịch 'uống gió tây bắc')." },
+  { pattern: /走[后後][门門]/u, hint: "走后门 → đi cửa sau / chạy chọt nhờ quen biết." },
+  { pattern: /[抠摳][门門]/u, hint: "抠门 → keo kiệt / bủn xỉn (KHÔNG dịch 'cạy cửa')." },
+  { pattern: /吃醋/u, hint: "吃醋 → ghen tuông (KHÔNG dịch 'ăn giấm' khi dùng nghĩa bóng)." },
+  { pattern: /社死/u, hint: "社死 → quê muốn độn thổ / mất mặt trước bàn dân thiên hạ (KHÔNG dịch 'xã tử')." },
+  { pattern: /[摆擺][烂爛]/u, hint: "摆烂 → buông xuôi mặc kệ / bỏ mặc (KHÔNG dịch 'bày nát')." },
+  { pattern: /[舔][狗]/u, hint: "舔狗 → kẻ lụy tình mù quáng / bám đuôi lấy lòng (KHÔNG dịch 'chó liếm')." },
+  { pattern: /备胎|備胎/u, hint: "备胎 → lốp dự phòng / người thay thế trong tình cảm." },
+  { pattern: /啃老/u, hint: "啃老 → ăn bám cha mẹ (KHÔNG dịch 'gặm già')." },
+  { pattern: /月光族/u, hint: "月光族 → người tháng nào tiêu sạch tháng đó / vừa nhận lương đã hết sạch (KHÔNG dịch 'tộc ánh trăng')." },
+  { pattern: /社畜/u, hint: "社畜 → dân văn phòng cày cuốc / nô lệ tư bản (KHÔNG dịch 'xã súc')." }
+];
+
+export function chineseNaturalTermHints(source: string): string {
+  const hints = CHINESE_NATURAL_TERMS.filter(({ pattern }) => pattern.test(source)).slice(0, 6);
+  return hints.length
+    ? "\n[TỪ GHÉP / KHẨU NGỮ TRUNG QUỐC CẦN DỊCH THOÁT Ý SANG TIẾNG VIỆT DỄ HIỂU]\n" + hints.map(({ hint }) => "- " + hint).join("\n") + "\n"
+    : "";
 }
 
 export const STORY_PROSE_INSTRUCTIONS = `

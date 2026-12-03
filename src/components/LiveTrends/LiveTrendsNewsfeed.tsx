@@ -15,6 +15,7 @@ import {
   Info
 } from "lucide-react";
 import type { LiveTrendItem, LiveTrendsResponse, StyleType } from "../../types.ts";
+import { parseJsonResponse } from "../../utils/safeJson";
 
 export interface LiveTrendsNewsfeedProps {
   onSelectTrendForTranslation?: (sampleText: string, style?: StyleType) => void;
@@ -40,8 +41,11 @@ export const LiveTrendsNewsfeed: React.FC<LiveTrendsNewsfeedProps> = React.memo(
       if (force && onAddApiLog) {
         onAddApiLog("Google Search", "FETCH", "[Google Search Grounding] Đang truy vấn Google Search để tìm kiếm các slang thịnh hành 24h qua...", "warn");
       }
-      const response = await fetch(`/api/trends/live${force ? "?force=true" : ""}`);
-      const data: LiveTrendsResponse = await response.json();
+      const response = await fetch(`/api/trends/live${force ? "?force=true" : ""}`, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" }
+      });
+      const data = await parseJsonResponse<LiveTrendsResponse>(response);
 
       if (data.status === "success" && Array.isArray(data.trends)) {
         setTrends(data.trends);
