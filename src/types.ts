@@ -75,10 +75,24 @@ export interface CharacterRelationship {
   source?: "manual" | "auto";
 }
 
+export type TranslationModelChoice = "auto" | "gemini" | `openai:${string}`;
+
+export interface TranslationModelOption {
+  value: TranslationModelChoice;
+  label: string;
+}
+
+export interface TranslationModelUsed {
+  provider: "gemini" | "openai";
+  model: string;
+}
+
 export interface TranslateResponse {
   status: string;
   translatedText: string;
   explanation: string;
+  modelsUsed?: TranslationModelUsed[];
+  fallbackModel?: string;
   untranslatedLineCount?: number;
   detectedCharacters?: CharacterName[];
   detectedHonorifics?: HonorificTerm[];

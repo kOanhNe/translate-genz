@@ -1,13 +1,15 @@
 import { readSubtitle, sameSubtitleStructure, subtitleRequests } from "../subtitles";
 import {
   mergeDetectedCharacters, mergeDetectedHonorifics, mergeDetectedRelationships, mergeStoryTerms,
-  type CharacterName, type CharacterRelationship, type HonorificTerm, type StoryTerm, type TranslateResponse
+  type CharacterName, type CharacterRelationship, type HonorificTerm, type StoryTerm, type TranslateResponse,
+  type TranslationModelChoice, type TranslationModelOption, type TranslationModelUsed
 } from "../types";
 import type { DetectedTranslationMemory } from "../translationMemory";
 import { ApiResponseFormatError, parseJsonResponse } from "../utils/safeJson";
 
 interface TranslationRequest extends Record<string, unknown> {
   text: string;
+  translationModel: TranslationModelChoice;
   characterNames: CharacterName[];
   honorificTerms: HonorificTerm[];
   characterRelationships: CharacterRelationship[];
@@ -18,6 +20,16 @@ interface TranslationRequest extends Record<string, unknown> {
 }
 
 type ApiTranslation = TranslateResponse & { error?: string; code?: string; retryAfter?: number; cached?: boolean };
+
+export async function loadTranslationModels(signal: AbortSignal): Promise<TranslationModelOption[]> {
+  const response = await fetch("/api/translation/models", {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+  });
+  if (!response.ok) return [];
+  const { options } = await parseJsonResponse<{ options: TranslationModelOption[] }>(response);
+  return Array.isArray(options) ? options : [];
+}
 
 async function hasTranslationBackend(signal: AbortSignal): Promise<boolean> {
   try {
@@ -66,6 +78,8 @@ export async function requestStudioTranslation(
   let context = "";
   let cached = true;
   let untranslatedLineCount = 0;
+  let fallbackModel: string | undefined;
+  const modelsUsed = new Map<string, TranslationModelUsed>();
   const learned: DetectedTranslationMemory = {
     detectedCharacters: [], detectedHonorifics: [], detectedRelationships: [], detectedTerms: [], recentCharacters: []
   };
@@ -78,6 +92,7 @@ export async function requestStudioTranslation(
     const { response, data } = await requestTranslation({
       ...request,
       text: batch.text,
+      translationModel: fallbackModel ? `openai:${fallbackModel}` : request.translationModel,
       characterNames: mergeDetectedCharacters(request.characterNames, learned.detectedCharacters),
       honorificTerms: mergeDetectedHonorifics(request.honorificTerms, learned.detectedHonorifics),
       characterRelationships: mergeDetectedRelationships(request.characterRelationships, learned.detectedRelationships),
@@ -94,6 +109,8 @@ export async function requestStudioTranslation(
     }
 
     cached &&= Boolean(data.cached);
+    fallbackModel ||= data.fallbackModel;
+    for (const model of data.modelsUsed || []) modelsUsed.set(`${model.provider}:${model.model}`, model);
     untranslatedLineCount += data.untranslatedLineCount || 0;
     const translated = readSubtitle(data.translatedText).cues.flatMap(({ lines }) => lines.map(({ text }) => text));
     batch.lines.forEach(({ index: position }, offset) => { parts[position] = translated[offset]; });
@@ -114,6 +131,8 @@ export async function requestStudioTranslation(
           ...data,
           ...learned,
           cached,
+          modelsUsed: [...modelsUsed.values()],
+          fallbackModel,
           translatedText: parts.join(""),
           untranslatedLineCount: untranslatedLineCount || undefined
         }

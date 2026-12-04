@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import dotenv from "dotenv";
-import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentParameters } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentConfig, type GenerateContentParameters, type Schema } from "@google/genai";
 import { createServer } from "node:http";
 import { CHINESE_IDIOMS } from "./src/idiomData.ts";
 import { NIEN_DAI_TRENDS } from "./src/nienDaiData.ts";
@@ -11,6 +11,7 @@ import crypto from "crypto";
 import { createTranslationMemory } from "./src/translationMemory.ts";
 import { RECENT_VIETNAMESE_TRENDS } from "./src/recentVietnameseTrends.ts";
 import { classifyGeminiFailure, GeminiModelsUnavailable, type GeminiCooldown } from "./src/geminiRetry.ts";
+import { configuredOpenAIModels, generateOpenAITranslation, OpenAITranslationError } from "./src/openaiTranslation.ts";
 import {
   chineseGrammarHints, chineseNaturalTermHints, findResidualHan, hasResidualHan, isCopiedChinese, readTranslationJson,
   STORY_PROSE_INSTRUCTIONS, TranslationOutputError, type ModelTranslationOutput
@@ -24,6 +25,8 @@ import {
   EmotionalIntensity,
   StyleType,
   type TranslateResponse,
+  type TranslationModelOption,
+  type TranslationModelUsed,
   STORY_TERM_KINDS
 } from "./src/types.ts";
 import { setGlobalDispatcher, Agent } from "undici";
@@ -36,6 +39,17 @@ setGlobalDispatcher(new Agent({
 }));
 
 dotenv.config();
+
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY?.trim() || "";
+const OPENAI_MODELS = OPENAI_API_KEY ? configuredOpenAIModels(process.env.OPENAI_MODELS) : [];
+const TRANSLATION_MODEL_OPTIONS: TranslationModelOption[] = [
+  { value: "auto", label: GEMINI_API_KEY && OPENAI_MODELS.length ? "Tự động (Gemini → OpenAI)" : "Tự động" }
+];
+if (GEMINI_API_KEY) TRANSLATION_MODEL_OPTIONS.push({ value: "gemini", label: "Gemini" });
+for (const model of OPENAI_MODELS) {
+  TRANSLATION_MODEL_OPTIONS.push({ value: `openai:${model}`, label: `OpenAI · ${model}` });
+}
 
 const CACHE_LIMIT = 8 * 1024 * 1024;
 const translationCache = new Map<string, { result: TranslateResponse; bytes: number; expiresAt: number }>();
@@ -81,6 +95,10 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", port: PORT, timestamp: Date.now() });
 });
 
+app.get("/api/translation/models", (_req, res) => {
+  res.set("Cache-Control", "no-store").json({ options: TRANSLATION_MODEL_OPTIONS });
+});
+
 app.get("/api/trends/live", async (req, res) => {
   try {
     const force = req.query.force === "true";
@@ -102,12 +120,11 @@ app.get("/api/trends/live", async (req, res) => {
 let aiInstance: GoogleGenAI | null = null;
 function getGeminiSDK(): GoogleGenAI {
   if (!aiInstance) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+    if (!GEMINI_API_KEY) {
       throw new Error("Chưa cấu hình GEMINI_API_KEY trong tệp .env.");
     }
     aiInstance = new GoogleGenAI({
-      apiKey: apiKey,
+      apiKey: GEMINI_API_KEY,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
   }
@@ -169,7 +186,7 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: GenerateContent
     const timeout = AbortSignal.timeout(40_000);
     const attemptSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      return await ai.models.generateContent(normalizeModelParams({
+      const response = await ai.models.generateContent(normalizeModelParams({
         ...request,
         model,
         config: {
@@ -178,6 +195,7 @@ async function generateContentWithRetry(ai: GoogleGenAI, params: GenerateContent
           httpOptions: { ...config?.httpOptions, retryOptions: { attempts: 1 } }
         }
       }));
+      return { response, model };
     } catch (error) {
       signal?.throwIfAborted();
       const failure = classifyGeminiFailure(error, timeout.aborted);
@@ -1043,6 +1061,7 @@ app.post("/api/translate", async (req, res) => {
       sourceLang = "zh",
       targetLang = "vi",
       style = "genz",
+      translationModel = "auto",
       novelGenre,
       novelPronoun,
       characterNames,
@@ -1073,6 +1092,15 @@ app.post("/api/translate", async (req, res) => {
       return res.status(400).json({ error: "Văn bản không được để trống" });
     }
 
+    if (!GEMINI_API_KEY && !OPENAI_MODELS.length) {
+      return res.status(502).json({ error: "Chưa cấu hình GEMINI_API_KEY hoặc OPENAI_API_KEY trên máy chủ." });
+    }
+    const modelOption = TRANSLATION_MODEL_OPTIONS.find(({ value }) => value === translationModel);
+    if (!modelOption) {
+      return res.status(400).json({ error: "Mô hình dịch đã chọn chưa được cấu hình trên máy chủ." });
+    }
+    const modelChoice = modelOption.value;
+
     let isSubtitle = rawIsSubtitle;
     let isLongText = rawIsLongText;
     let hasTimeOrSubtitle = rawHasTimeOrSubtitle;
@@ -1093,7 +1121,7 @@ app.post("/api/translate", async (req, res) => {
       honorificTerms, characterRelationships, glossary, recentCharacters, fullContext, storySummary,
       storyName, isSubtitle, isLongText, hasTimeOrSubtitle, humanMode, trendIntensity,
       emotionalIntensity, contentSafetyMode, enableTtsEmotionTags, enableStoryNarration,
-      includeInsights, updateStoryMemory
+      includeInsights, updateStoryMemory, modelChoice
     })).digest("hex");
 
     const cached = translationCache.get(cacheKey);
@@ -1104,7 +1132,44 @@ app.post("/api/translate", async (req, res) => {
     }
     if (cached) deleteCachedTranslation(cacheKey);
 
-    const ai = getGeminiSDK();
+    const backupModel = modelChoice === "auto" ? OPENAI_MODELS[0] : undefined;
+    let openAIModel = modelChoice.startsWith("openai:") ? modelChoice.slice("openai:".length) : !GEMINI_API_KEY ? backupModel : undefined;
+    let fallbackModel: string | undefined;
+    const modelsUsed = new Map<string, TranslationModelUsed>();
+
+    async function generateTranslation<T extends object>(request: {
+      contents: string;
+      config: GenerateContentConfig & { systemInstruction: string; responseSchema: Schema };
+    }): Promise<T> {
+      if (!openAIModel) {
+        try {
+          const { response, model } = await generateContentWithRetry(getGeminiSDK(), {
+            model: DEFAULT_GEMINI_MODEL,
+            contents: request.contents,
+            config: { ...request.config, abortSignal: signal }
+          });
+          const parsed = readTranslationJson<T>(response);
+          modelsUsed.set(`gemini:${model}`, { provider: "gemini", model });
+          return parsed;
+        } catch (error) {
+          if (!backupModel || !(error instanceof GeminiModelsUnavailable) || (error.status !== 429 && error.status !== 503)) throw error;
+          openAIModel = backupModel;
+        }
+      }
+
+      const response = await generateOpenAITranslation({
+        apiKey: OPENAI_API_KEY,
+        model: openAIModel,
+        contents: request.contents,
+        instructions: request.config.systemInstruction,
+        schema: request.config.responseSchema,
+        signal
+      });
+      const parsed = readTranslationJson<T>(response, "OpenAI");
+      modelsUsed.set(`openai:${openAIModel}`, { provider: "openai", model: openAIModel });
+      if (modelChoice === "auto" && GEMINI_API_KEY) fallbackModel = openAIModel;
+      return parsed;
+    }
 
     let systemInstruction = buildTranslationStyleInstruction({
       sourceLang, targetLang, style, novelGenre, novelPronoun,
@@ -1215,15 +1280,13 @@ app.post("/api/translate", async (req, res) => {
       source: string,
       leakedItems: { id: number; text: string; lineSource?: string; leftoverHan: string[] }[]
     ): Promise<Map<number, string>> {
-      const response = await generateContentWithRetry(ai, {
-        model: DEFAULT_GEMINI_MODEL,
+      const parsed = await generateTranslation<{ fixes?: { id: number; text?: string }[] }>({
         contents: JSON.stringify({
           sourceExcerpt: source.slice(0, 8000),
           linesToFix: leakedItems,
           allowedNames: [...allowedHanTokens].filter((name) => leakedItems.some(({ text }) => text.includes(name)))
         }),
         config: {
-          abortSignal: signal,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
             "Bạn là biên tập viên tiếng Việt chuyên sửa lỗi dịch còn sót chữ Hán.\n" +
@@ -1252,7 +1315,6 @@ app.post("/api/translate", async (req, res) => {
         }
       });
 
-      const parsed = readTranslationJson<{ fixes?: { id: number; text?: string }[] }>(response);
       const map = new Map<number, string>();
       for (const fix of Array.isArray(parsed.fixes) ? parsed.fixes : []) {
         const id = Number(fix?.id);
@@ -1295,9 +1357,9 @@ app.post("/api/translate", async (req, res) => {
 
     async function validateTextResult(result: ModelTranslationOutput, source: string) {
       const translated = typeof result.translatedText === "string" ? result.translatedText.trim() : "";
-      if (!translated) throw new TranslationOutputError("Gemini trả bản dịch trống. Hãy thử lại.");
+      if (!translated) throw new TranslationOutputError("Mô hình trả bản dịch trống. Hãy thử lại.");
       if (isChineseToVietnamese && isCopiedChinese(source, translated)) {
-        throw new TranslationOutputError("Gemini trả lại đoạn tiếng Trung chưa dịch. Hãy thử lại.");
+        throw new TranslationOutputError("Mô hình trả lại đoạn tiếng Trung chưa dịch. Hãy thử lại.");
       }
       result.translatedText = await repairResidualHanText(translated, source);
       return result;
@@ -1365,11 +1427,9 @@ app.post("/api/translate", async (req, res) => {
             ...(isFinalChunk ? plotField : {})
           };
 
-          const response = await generateContentWithRetry(ai, {
-            model: DEFAULT_GEMINI_MODEL,
+          const chunkResult = await generateTranslation<ModelTranslationOutput>({
             contents: JSON.stringify({ ...prompt, before: prevPairs, after: nextSrc }),
             config: {
-              abortSignal: signal,
               systemInstruction: instructionFor(chunkSource, surrounding) +
                 "\n\n[QUY TẮC CHO PHẦN PHỤ ĐỀ " + (i + 1) + " TRÊN " + totalChunks + "]:\n" +
                 "- Đọc cả đoạn để hiểu người nói và xưng hô. Trường continuations nối những dòng có thể cùng một câu. Dùng để hiểu đủ ý trước khi dịch. Nếu mạch thoại đổi người hoặc đổi ý, tách theo lời gốc.\n" +
@@ -1386,7 +1446,6 @@ app.post("/api/translate", async (req, res) => {
             }
           });
 
-          const chunkResult = readTranslationJson<ModelTranslationOutput>(response);
           const translations: { id: number; translatedText?: string }[] = Array.isArray(chunkResult.translations)
             ? chunkResult.translations
             : [];
@@ -1398,13 +1457,13 @@ app.post("/api/translate", async (req, res) => {
             const id = Number(item?.id) - firstId;
             if (Number.isInteger(id) && id >= 0 && id < chunkLines.length &&
                 typeof item?.translatedText === "string" && item.translatedText.trim() && !/[\r\n]/.test(item.translatedText.trim())) {
-              if (resMap.has(id)) throw new TranslationOutputError("Gemini trả trùng số dòng lời thoại. Hãy thử lại.");
+              if (resMap.has(id)) throw new TranslationOutputError("Mô hình trả trùng số dòng lời thoại. Hãy thử lại.");
               resMap.set(id, item.translatedText.trim());
             }
           }
 
           if (resMap.size !== chunkLines.length) {
-            return res.status(502).json({ error: `Gemini trả thiếu lời thoại ở phần ${i + 1}/${totalChunks}. Hãy thử dịch lại.` });
+            return res.status(502).json({ error: `Mô hình trả thiếu lời thoại ở phần ${i + 1}/${totalChunks}. Hãy thử dịch lại.` });
           }
 
           const translatedLines = prompt.lines.map(({ text: source, ...line }) => ({ ...line, source }));
@@ -1507,11 +1566,9 @@ app.post("/api/translate", async (req, res) => {
             }
           }
 
-          const response = await generateContentWithRetry(ai, {
-            model: DEFAULT_GEMINI_MODEL,
+          const result = await generateTranslation<ModelTranslationOutput>({
             contents: promptContent,
             config: {
-              abortSignal: signal,
               systemInstruction: chunkInstruction,
               temperature: dynamicTemp,
               responseMimeType: "application/json",
@@ -1528,7 +1585,7 @@ app.post("/api/translate", async (req, res) => {
             }
           });
 
-          const chunkResult = await validateTextResult(readTranslationJson<ModelTranslationOutput>(response), chunkTextVal);
+          const chunkResult = await validateTextResult(result, chunkTextVal);
           learnTranslation(chunkResult, chunkTextVal, chunkResult.translatedText.split("\n"));
           results.push({ chunkResult });
         }
@@ -1564,11 +1621,9 @@ app.post("/api/translate", async (req, res) => {
     }
 
     if (!usedChunking) {
-      const response = await generateContentWithRetry(ai, {
-        model: DEFAULT_GEMINI_MODEL,
+      const draft = await generateTranslation<ModelTranslationOutput>({
         contents: `Văn bản gốc: "${text}"`,
         config: {
-          abortSignal: signal,
           systemInstruction: instructionFor(text),
           temperature: dynamicTemp,
           responseMimeType: "application/json",
@@ -1584,8 +1639,7 @@ app.post("/api/translate", async (req, res) => {
           }
         }
       });
-
-      const result = await validateTextResult(readTranslationJson<ModelTranslationOutput>(response), text);
+      const result = await validateTextResult(draft, text);
       finalTranslatedText = result.translatedText || "";
       finalExplanation = result.explanation || "";
       learnTranslation(result, text, finalTranslatedText.split("\n"));
@@ -1595,7 +1649,7 @@ app.post("/api/translate", async (req, res) => {
 
     signal.throwIfAborted();
     if (typeof finalTranslatedText !== "string" || !finalTranslatedText.trim()) {
-      return res.status(502).json({ error: "Gemini trả về bản dịch trống. Hãy thử dịch lại." });
+      return res.status(502).json({ error: "Mô hình trả về bản dịch trống. Hãy thử dịch lại." });
     }
     if (!includeInsights || untranslatedLineCount) {
       finalExplanation = "";
@@ -1607,6 +1661,8 @@ app.post("/api/translate", async (req, res) => {
       status: "success",
       translatedText: finalTranslatedText,
       explanation: finalExplanation,
+      modelsUsed: [...modelsUsed.values()],
+      fallbackModel,
       ...(untranslatedLineCount ? { untranslatedLineCount } : memory.detected),
       storyInsight: finalStoryInsight || "",
       plotSummaryUpdate: finalPlotSummaryUpdate || ""
@@ -1619,7 +1675,7 @@ app.post("/api/translate", async (req, res) => {
   } catch (error: any) {
     if (signal.aborted) return;
     if (error instanceof TranslationOutputError) return res.status(502).json({ error: error.message });
-    if (error instanceof GeminiModelsUnavailable) {
+    if (error instanceof GeminiModelsUnavailable || error instanceof OpenAITranslationError) {
       if (error.retryAfter) res.set("Retry-After", String(error.retryAfter));
       return res.status(error.status).json({ error: error.message, code: error.code, retryAfter: error.retryAfter });
     }

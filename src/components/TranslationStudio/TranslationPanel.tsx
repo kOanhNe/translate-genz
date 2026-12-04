@@ -6,7 +6,10 @@ import {
 import { STORY_NARRATION_PRESETS, TTS_EMOTION_TAGS, ZH_VI_NATURAL_TRANSLATION_GUIDE } from "../../data";
 import { allowsTrends } from "../../translationTone";
 import { readSubtitle, SUBTITLE_TIMELINE, subtitleReadability, VIETNAMESE_READING_SPEED } from "../../subtitles";
-import type { ContentSafetyMode, EmotionalIntensity, StyleType, TrendIntensity } from "../../types";
+import type {
+  ContentSafetyMode, EmotionalIntensity, StyleType, TranslateResponse, TranslationModelChoice,
+  TranslationModelOption, TrendIntensity
+} from "../../types";
 import type { CharacterMemoryProps } from "../CharacterManager/CharacterMemory";
 import type { MemorySheet } from "../CharacterManager/StoryMemorySheet";
 import { StoryProfilesDialog, type StorySaveStatus } from "../CharacterManager/StoryProfilesDialog";
@@ -28,6 +31,10 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
   setSourceText: (text: string) => void;
   translationStyle: StyleType;
   setTranslationStyle: (style: StyleType) => void;
+  translationModel: TranslationModelChoice;
+  setTranslationModel: (model: string) => void;
+  modelOptions: TranslationModelOption[];
+  translationModels: Pick<TranslateResponse, "modelsUsed" | "fallbackModel">;
   translatedText: string;
   setTranslatedText: (text: string) => void;
   translationExplanation: string;
@@ -62,6 +69,7 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
 
 export function TranslationPanel({
   activeTab, setActiveTab, ready, storySaveStatus, onRetryStorySave, sourceText, setSourceText, translationStyle, setTranslationStyle,
+  translationModel, setTranslationModel, modelOptions, translationModels,
   translatedText, setTranslatedText, translationExplanation, setTranslationExplanation, storyInsight, setStoryInsight,
   translateLoading, subtitleProgress, translateError, setTranslateError, isQuotaExhausted, retryCountdown,
   onTranslate, onStopTranslate, onImmediateRetry, includeInsights, setIncludeInsights,
@@ -82,6 +90,7 @@ export function TranslationPanel({
   const detectedCount = memory.detectedCharacters.length + (memory.detectedHonorifics?.length || 0) +
     (memory.detectedRelationships?.length || 0) + memory.detectedTerms.length;
   const hasAnalysis = Boolean(translationExplanation || storyInsight);
+  const resultModels = translationModels.modelsUsed?.map(({ model }) => model).join(", ");
   const readingSpeed = useMemo(() => SUBTITLE_TIMELINE.test(translatedText)
     ? subtitleReadability(readSubtitle(translatedText).cues)
     : undefined, [translatedText]);
@@ -232,7 +241,11 @@ export function TranslationPanel({
                   </div>
                 )}
                 <div className="editor-footer">
-                  <span>{translatedText ? `${translatedText.length.toLocaleString("vi-VN")} ký tự` : ""}</span>
+                  <span>{translatedText && [
+                    `${translatedText.length.toLocaleString("vi-VN")} ký tự`,
+                    resultModels,
+                    translationModels.fallbackModel && "Đã dùng OpenAI dự phòng"
+                  ].filter(Boolean).join(" · ")}</span>
                   {translatedText && (
                     <button type="button" className="quiet-button" onClick={() => {
                       setTranslatedText("");
@@ -274,6 +287,13 @@ export function TranslationPanel({
                   <select value={memory.activeStoryId} disabled={!ready || translateLoading}
                     onChange={(event) => memory.setActiveStoryId(event.target.value)}>
                     {memory.stories.map((story) => <option key={story.id} value={story.id}>{story.name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span>Mô hình dịch</span>
+                  <select value={translationModel} disabled={translateLoading}
+                    onChange={(event) => setTranslationModel(event.target.value)}>
+                    {modelOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </label>
               </div>

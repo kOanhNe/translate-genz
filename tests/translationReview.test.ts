@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Type } from "@google/genai";
 import {
   chineseGrammarHints, chineseNaturalTermHints, findResidualHan, getReviewChanges, hasResidualHan, isCopiedChinese, readReviewedSubtitles, readReviewedText, readTranslationJson, TranslationOutputError
 } from "../src/translationReview";
@@ -8,6 +9,7 @@ import { contentToneInstruction, groundedSlang, trendPassages, trendToneInstruct
 import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkInput, subtitleDialogue, subtitleReadability, subtitleRequests } from "../src/subtitles";
 import { ApiResponseFormatError, parseJsonResponse } from "../src/utils/safeJson";
 import { classifyGeminiFailure, GeminiModelsUnavailable } from "../src/geminiRetry";
+import { generateOpenAITranslation } from "../src/openaiTranslation";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -22,6 +24,59 @@ test("rejects partial Gemini output even when the JSON can be parsed", () => {
 test("reports an explicit provider block for input or generated output", () => {
   assert.throws(() => readTranslationJson({ promptFeedback: { blockReason: "SAFETY" } }), /Gemini đã chặn/);
   assert.throws(() => readTranslationJson({ candidates: [{ finishReason: "PROHIBITED_CONTENT" }] }), /Gemini đã chặn/);
+});
+
+const openAIRequest = {
+  apiKey: "test-key",
+  model: "gpt-6-luna",
+  contents: "我差点忘了。",
+  instructions: "Dịch sang tiếng Việt.",
+  schema: {
+    type: Type.OBJECT,
+    properties: { translatedText: { type: Type.STRING }, note: { type: Type.STRING } },
+    required: ["translatedText"]
+  }
+};
+
+test("OpenAI uses a strict translation schema and reads text from the Responses API message", async (t) => {
+  const text = '{"translatedText":"Ta suýt quên mất.","note":null}';
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, _init: RequestInit) =>
+    Response.json({ status: "completed", output: [
+      { type: "reasoning" },
+      { type: "message", content: [{ type: "output_text", text }] }
+    ] })
+  );
+  assert.deepEqual(await generateOpenAITranslation({
+    ...openAIRequest, signal: new AbortController().signal
+  }), { text });
+  const [, init] = fetch.mock.calls[0].arguments;
+  const body = JSON.parse(String(init.body));
+  assert.equal(body.model, openAIRequest.model);
+  assert.equal(body.input, openAIRequest.contents);
+  assert.equal(body.instructions, openAIRequest.instructions);
+  assert.equal(body.store, false);
+  assert.deepEqual(body.text.format.schema, {
+    type: "object",
+    properties: {
+      translatedText: { type: "string" },
+      note: { anyOf: [{ type: "string" }, { type: "null" }] }
+    },
+    required: ["translatedText", "note"],
+    additionalProperties: false
+  });
+});
+
+test("OpenAI refusal and exhausted billing do not look like retryable rate limits", async (t) => {
+  const request = { ...openAIRequest, signal: new AbortController().signal };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({
+    status: "completed",
+    output: [{ type: "message", content: [{ type: "refusal", refusal: "Cannot translate" }] }]
+  }));
+  await assert.rejects(generateOpenAITranslation(request), /OpenAI đã chặn/);
+  fetch.mock.mockImplementationOnce(async () => Response.json({
+    error: { code: "insufficient_quota" }
+  }, { status: 429 }));
+  await assert.rejects(generateOpenAITranslation(request), { status: 502, code: "OPENAI_QUOTA" });
 });
 
 test("grounds slang in the relevant line even when a serious scene is nearby", () => {

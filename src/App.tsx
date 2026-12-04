@@ -11,6 +11,7 @@ import {
   Story,
   StoryTerm,
   ApiLog,
+  type TranslationModelOption,
   deduplicateRelationships,
   mergeDetectedCharacters,
   mergeDetectedHonorifics,
@@ -25,8 +26,9 @@ import { Header } from "./components/Header";
 import { TranslationPanel } from "./components/TranslationStudio/TranslationPanel";
 import type { StorySaveStatus } from "./components/CharacterManager/StoryProfilesDialog";
 import { ApiMonitor } from "./components/ApiMonitor";
-import { useGeminiTranslation } from "./hooks/useGeminiTranslation";
+import { useTranslation } from "./hooks/useTranslation";
 import { useTranslationShortcuts } from "./hooks/useTranslationShortcuts";
+import { loadTranslationModels } from "./services/translationClient";
 import {
   loadStoriesFromStorage,
   saveStoriesToStorage,
@@ -45,6 +47,35 @@ export default function App() {
   // --- Translation Basic State ---
   const [sourceText, setSourceText] = useState("");
   const [translationStyle, setTranslationStyle] = useState<StyleType>("genz");
+  const [modelOptions, setModelOptions] = useState<TranslationModelOption[]>([{ value: "auto", label: "Tự động" }]);
+  const [preferredModel, setPreferredModel] = useState(() => {
+    try {
+      return localStorage.getItem("translationModel") || "auto";
+    } catch {
+      return "auto";
+    }
+  });
+  const translationModel = modelOptions.find(({ value }) => value === preferredModel)?.value || "auto";
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadTranslationModels(controller.signal).then((options) => {
+      if (!controller.signal.aborted && options.length) setModelOptions(options);
+    }).catch(() => {
+      // The automatic option still works with older backends or if model discovery is unavailable.
+    });
+    return () => controller.abort();
+  }, []);
+
+  function setTranslationModel(model: string) {
+    setPreferredModel(model);
+    try {
+      localStorage.setItem("translationModel", model);
+    } catch {
+      // Keep the selected model in this session if browser storage is unavailable.
+    }
+  }
+
   const [includeInsights, setIncludeInsights] = useState(false);
   const [activeTab, setActiveTab] = useState<"translate" | "memory">("translate");
   const [showApiMonitor, setShowApiMonitor] = useState(false);
@@ -354,6 +385,7 @@ export default function App() {
   // --- Translation Custom Hook ---
   const {
     translatedText,
+    translationModels,
     setTranslatedText,
     translationExplanation,
     setTranslationExplanation,
@@ -377,8 +409,9 @@ export default function App() {
     handleImmediateRetry,
     handleStopTranslate,
     resetTranslation
-  } = useGeminiTranslation({
+  } = useTranslation({
     sourceText,
+    translationModel,
     includeInsights,
     updateStoryMemory: activeStory?.autoUpdateMemory !== false,
     translationStyle,
@@ -483,6 +516,10 @@ export default function App() {
             setSourceText={setSourceText}
             translationStyle={translationStyle}
             setTranslationStyle={setTranslationStyle}
+            translationModel={translationModel}
+            setTranslationModel={setTranslationModel}
+            modelOptions={modelOptions}
+            translationModels={translationModels}
             translatedText={translatedText}
             setTranslatedText={setTranslatedText}
             translationExplanation={translationExplanation}

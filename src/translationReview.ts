@@ -25,17 +25,18 @@ export interface ReviewDecision {
 export class TranslationOutputError extends Error {}
 
 export function readTranslationJson<T extends object>(
-  response: { text?: string; candidates?: { finishReason?: string }[]; promptFeedback?: { blockReason?: string } }
+  response: { text?: string; candidates?: { finishReason?: string }[]; promptFeedback?: { blockReason?: string } },
+  provider = "Gemini"
 ): T {
   const reason = response.candidates?.[0]?.finishReason;
   const safetyReasons = ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"];
   if (safetyReasons.some((blocked) => blocked === response.promptFeedback?.blockReason || blocked === reason)) {
-    throw new TranslationOutputError("Gemini đã chặn nội dung của đoạn này theo bộ lọc an toàn.");
+    throw new TranslationOutputError(`${provider} đã chặn nội dung của đoạn này theo bộ lọc an toàn.`);
   }
   if (reason && reason !== "STOP" && reason !== "FINISH_REASON_UNSPECIFIED") {
     const message = reason === "MAX_TOKENS"
-      ? "Gemini dừng khi bản dịch còn dang dở. Hãy thử dịch đoạn ngắn hơn."
-      : "Gemini chưa trả được bản dịch đầy đủ. Hãy thử lại.";
+      ? `${provider} dừng khi bản dịch còn dang dở. Hãy thử dịch đoạn ngắn hơn.`
+      : `${provider} chưa trả được bản dịch đầy đủ. Hãy thử lại.`;
     throw new TranslationOutputError(message);
   }
 
@@ -45,7 +46,7 @@ export function readTranslationJson<T extends object>(
   } catch {
     // Return a recoverable gateway error for incomplete structured output.
   }
-  throw new TranslationOutputError("Gemini trả kết quả chưa đọc được. Hãy thử lại.");
+  throw new TranslationOutputError(`${provider} trả kết quả chưa đọc được. Hãy thử lại.`);
 }
 
 export function isCopiedChinese(source: string, translated: string): boolean {

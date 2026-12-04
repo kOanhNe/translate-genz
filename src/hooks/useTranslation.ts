@@ -8,14 +8,16 @@ import {
   HonorificTerm,
   CharacterRelationship,
   StoryTerm,
-  TranslateResponse
+  TranslateResponse,
+  TranslationModelChoice
 } from "../types";
 import type { DetectedTranslationMemory } from "../translationMemory";
 import { requestStudioTranslation } from "../services/translationClient";
 import { ApiResponseFormatError } from "../utils/safeJson";
 
-export interface UseGeminiTranslationParams {
+interface UseTranslationParams {
   sourceText: string;
+  translationModel: TranslationModelChoice;
   includeInsights: boolean;
   updateStoryMemory: boolean;
   translationStyle: StyleType;
@@ -40,8 +42,9 @@ export interface UseGeminiTranslationParams {
   onAddApiLog?: (endpoint: string, status: number | string, message: string, type: "success" | "warn" | "error") => void;
 }
 
-export function useGeminiTranslation({
+export function useTranslation({
   sourceText,
+  translationModel,
   includeInsights,
   updateStoryMemory,
   translationStyle,
@@ -64,8 +67,9 @@ export function useGeminiTranslation({
   enableStoryNarration,
   onDetectedMemory,
   onAddApiLog
-}: UseGeminiTranslationParams) {
+}: UseTranslationParams) {
   const [translatedText, setTranslatedText] = useState("");
+  const [translationModels, setTranslationModels] = useState<Pick<TranslateResponse, "modelsUsed" | "fallbackModel">>({});
   const [translationExplanation, setTranslationExplanation] = useState("");
   const [storyInsight, setStoryInsight] = useState("");
   const [translateLoading, setTranslateLoading] = useState(false);
@@ -104,6 +108,7 @@ export function useGeminiTranslation({
   const resetTranslation = useCallback(() => {
     cancelTranslation();
     setTranslatedText("");
+    setTranslationModels({});
     setTranslationExplanation("");
     setStoryInsight("");
     setTranslateError("");
@@ -119,11 +124,11 @@ export function useGeminiTranslation({
     setTranslateError("Đã dừng quá trình dịch thuật theo yêu cầu.");
   }, [cancelTranslation, logApi]);
 
-  const startRetryTimer = useCallback((seconds?: number) => {
+  const startRetryTimer = useCallback((seconds?: number, message?: string) => {
     if (autoRetryAttemptedRef.current) {
       setIsQuotaExhausted(false);
       setTranslateLoading(false);
-      setTranslateError("Gemini vẫn chưa sẵn sàng. Hãy thử lại sau.");
+      setTranslateError(message || "Mô hình dịch vẫn chưa sẵn sàng. Hãy thử lại sau.");
       logApi("/api/translate", "RETRY", "Đã dừng sau một lần thử lại tự động", "warn");
       return;
     }
@@ -153,6 +158,7 @@ export function useGeminiTranslation({
     setSubtitleProgress("");
     setTranslateError("");
     setTranslatedText("");
+    setTranslationModels({});
     setTranslationExplanation("");
     setStoryInsight("");
     setIsQuotaExhausted(false);
@@ -162,6 +168,7 @@ export function useGeminiTranslation({
     try {
       const { response, data } = await requestStudioTranslation({
         text: sourceText,
+        translationModel,
         sourceLang: "zh",
         targetLang: "vi",
         includeInsights,
@@ -206,7 +213,7 @@ export function useGeminiTranslation({
       if (isExhausted) {
         logApi("/api/translate", response.status || 503, `Máy chủ AI bận/tải cao - Đang chuẩn bị thử lại sau ${data.retryAfter || 4}s`, "warn");
         quotaHit = true;
-        startRetryTimer(data.retryAfter);
+        startRetryTimer(data.retryAfter, errText);
         return;
       }
 
@@ -222,6 +229,7 @@ export function useGeminiTranslation({
           throw new Error("Máy chủ trả phản hồi thành công nhưng thiếu nội dung bản dịch.");
         }
         setTranslatedText(data.translatedText);
+        setTranslationModels({ modelsUsed: data.modelsUsed, fallbackModel: data.fallbackModel });
         setTranslationExplanation(typeof data.explanation === "string" ? data.explanation : "");
 
         const pending = data.untranslatedLineCount || 0;
@@ -284,6 +292,7 @@ export function useGeminiTranslation({
     }
   }, [
     sourceText,
+    translationModel,
     includeInsights,
     updateStoryMemory,
     translationStyle,
@@ -340,6 +349,7 @@ export function useGeminiTranslation({
 
   return {
     translatedText,
+    translationModels,
     setTranslatedText,
     translationExplanation,
     setTranslationExplanation,
