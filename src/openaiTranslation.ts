@@ -44,30 +44,65 @@ interface OpenAIResponse {
   output?: { type: string; content?: { type: string; text?: string }[] }[];
 }
 
-function retryDelay(response: Response, fallback: number) {
-  const header = response.headers.get("retry-after")?.trim();
-  if (!header) return fallback;
-  const seconds = Number(header);
-  const delay = Number.isFinite(seconds) ? seconds : (Date.parse(header) - Date.now()) / 1000;
-  return Number.isFinite(delay) ? Math.max(1, Math.ceil(delay)) : fallback;
+const quotaErrors = new Map([
+  ["credit_balance_exhausted", "Số dư OpenAI API đã hết. Kiểm tra tín dụng trong mục Billing của OpenAI Platform."],
+  ["api_key_spend_limit_exceeded", "Khóa OpenAI đã chạm giới hạn chi tiêu tháng. Kiểm tra mức giới hạn trong mục API Keys."],
+  ["project_spend_limit_exceeded", "Dự án OpenAI đã chạm giới hạn chi tiêu tháng. Kiểm tra mục Limits của dự án."],
+  ["organization_spend_limit_exceeded", "Tổ chức OpenAI đã chạm giới hạn chi tiêu tháng. Kiểm tra mục Limits của tổ chức."],
+  ["organization_usage_limit_exceeded", "Tổ chức đã chạm hạn mức sử dụng do OpenAI cấp. Kiểm tra mục Limits của tổ chức."],
+  ["insufficient_quota", "OpenAI API đã hết hạn mức. Kiểm tra thanh toán và hạn mức của dự án OpenAI."],
+  ["billing_hard_limit_reached", "OpenAI API đã chạm giới hạn chi tiêu. Kiểm tra mục Billing và Limits."]
+]);
+
+function resetSeconds(value: string) {
+  // OpenAI may send component durations such as 6m0s or 1s250ms.
+  if (!/^(?:\d+(?:\.\d+)?(?:ms|s|m|h))+$/u.test(value)) return 0;
+  const unitSeconds = { h: 3600, m: 60, s: 1, ms: 0.001 };
+  return [...value.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/gu)].reduce(
+    (duration, [, amount, unit]) => duration + Number(amount) * unitSeconds[unit as keyof typeof unitSeconds], 0
+  );
+}
+
+function retryDelay(response: Response): number | undefined {
+  const { headers } = response;
+  const retryAfter = headers.get("retry-after")?.trim();
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const delay = Number.isFinite(seconds) ? seconds : (Date.parse(retryAfter) - Date.now()) / 1000;
+    if (Number.isFinite(delay) && delay >= 0) return Math.max(1, Math.ceil(delay));
+  }
+
+  if (response.status !== 429) return;
+  const limits = ["requests", "tokens", "project-tokens"].map((kind) => ({
+    remaining: headers.get(`x-ratelimit-remaining-${kind}`)?.trim(),
+    reset: resetSeconds(headers.get(`x-ratelimit-reset-${kind}`)?.trim() || "")
+  }));
+  const exhausted = limits.filter(({ remaining }) => remaining === "0");
+  const reset = Math.max(...(exhausted.length ? exhausted : limits).map(({ reset }) => reset), 0);
+  if (Number.isFinite(reset) && reset > 0) return Math.ceil(reset);
 }
 
 function openAIRequestError(response: Response, data: OpenAIResponse | null) {
-  const code = data?.error?.code || data?.error?.type;
-  if (code === "insufficient_quota" || code === "billing_hard_limit_reached") {
-    return new OpenAITranslationError("OpenAI API đã hết hạn mức. Kiểm tra thanh toán và hạn mức của dự án OpenAI.", 502, "OPENAI_QUOTA");
+  const { code, type } = data?.error || {};
+  const quotaMessage = quotaErrors.get(code || "") || quotaErrors.get(type || "");
+  if (quotaMessage) {
+    return new OpenAITranslationError(quotaMessage, 502, "OPENAI_QUOTA");
   }
-  if (code === "model_not_found" || response.status === 404) {
+  if (code === "model_not_found" || type === "model_not_found" || response.status === 404) {
     return new OpenAITranslationError("Dự án OpenAI chưa dùng được mô hình đã chọn. Hãy kiểm tra quyền hoặc chọn mô hình khác.", 502, "OPENAI_MODEL_UNAVAILABLE");
   }
   if (response.status === 401 || response.status === 403) {
     return new OpenAITranslationError("OpenAI từ chối khóa API hoặc quyền truy cập của dự án. Kiểm tra OPENAI_API_KEY trên máy chủ.", 502, "OPENAI_AUTH");
   }
   if (response.status === 429) {
-    return new OpenAITranslationError("OpenAI đang giới hạn tần suất yêu cầu.", 429, "OPENAI_RATE_LIMIT", retryDelay(response, 5));
+    const delay = retryDelay(response);
+    const message = delay
+      ? `OpenAI đang giới hạn tần suất yêu cầu. Hãy thử lại sau ${delay} giây.`
+      : "OpenAI đang giới hạn số lượt gọi hoặc số token. Hãy thử lại sau.";
+    return new OpenAITranslationError(message, 429, "OPENAI_RATE_LIMIT", delay);
   }
   if (response.status === 408 || response.status >= 500) {
-    return new OpenAITranslationError("OpenAI đang bận hoặc tạm thời không phản hồi.", 503, "OPENAI_UNAVAILABLE", retryDelay(response, 5));
+    return new OpenAITranslationError("OpenAI đang bận hoặc tạm thời không phản hồi.", 503, "OPENAI_UNAVAILABLE", retryDelay(response) ?? 5);
   }
   return new OpenAITranslationError("OpenAI từ chối yêu cầu dịch. Kiểm tra mô hình có hỗ trợ Structured Outputs.", 502, "OPENAI_REQUEST_ERROR");
 }

@@ -21,6 +21,9 @@ interface TranslationRequest extends Record<string, unknown> {
 
 type ApiTranslation = TranslateResponse & { error?: string; code?: string; retryAfter?: number; cached?: boolean };
 
+const MAX_OPENAI_RETRIES_PER_REQUEST = 2;
+const MAX_OPENAI_RETRY_WAIT_SECONDS = 120;
+
 export async function loadTranslationModels(signal: AbortSignal): Promise<TranslationModelOption[]> {
   const response = await fetch("/api/translation/models", {
     headers: { Accept: "application/json" },
@@ -45,7 +48,7 @@ async function hasTranslationBackend(signal: AbortSignal): Promise<boolean> {
   }
 }
 
-async function requestTranslation(body: TranslationRequest, signal: AbortSignal) {
+async function postTranslation(body: TranslationRequest, signal: AbortSignal) {
   const response = await fetch("/api/translate", {
     method: "POST",
     signal,
@@ -66,13 +69,53 @@ async function requestTranslation(body: TranslationRequest, signal: AbortSignal)
   }
 }
 
+function waitForRetry(seconds: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, seconds * 1000);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function requestTranslation(
+  body: TranslationRequest,
+  signal: AbortSignal,
+  onProgress: (retryAfter?: number) => void
+) {
+  let waitedSeconds = 0;
+  for (let retries = 0; ; retries++) {
+    signal.throwIfAborted();
+    onProgress();
+    const result = await postTranslation(body, signal);
+    if (result.response.status !== 429 || result.data.code !== "OPENAI_RATE_LIMIT" ||
+        retries >= MAX_OPENAI_RETRIES_PER_REQUEST) return result;
+
+    const hint = result.data.retryAfter;
+    const delay = typeof hint === "number" && Number.isFinite(hint) && hint > 0
+      ? Math.ceil(hint)
+      : Math.ceil(20 * 2 ** retries + Math.random());
+    if (waitedSeconds + delay > MAX_OPENAI_RETRY_WAIT_SECONDS) return result;
+
+    waitedSeconds += delay;
+    onProgress(delay);
+    await waitForRetry(delay, signal);
+  }
+}
+
 export async function requestStudioTranslation(
   request: TranslationRequest,
   signal: AbortSignal,
-  onBatch: (part: number, total: number) => void
+  onBatch: (part: number, total: number, retryAfter?: number) => void
 ) {
   const plan = subtitleRequests(request.text);
-  if (!plan) return requestTranslation(request, signal);
+  if (!plan) return requestTranslation(request, signal, (retryAfter) => onBatch(1, 1, retryAfter));
 
   const { parts, batches } = plan;
   let context = "";
@@ -85,8 +128,6 @@ export async function requestStudioTranslation(
   };
 
   for (const [index, batch] of batches.entries()) {
-    signal.throwIfAborted();
-    onBatch(index + 1, batches.length);
     const final = index + 1 === batches.length;
     const nextSource = batches[index + 1]?.lines.slice(0, 3).map(({ text }) => text).join("\n");
     const { response, data } = await requestTranslation({
@@ -101,7 +142,7 @@ export async function requestStudioTranslation(
       includeInsights: final && request.includeInsights,
       updateStoryMemory: final && request.updateStoryMemory,
       fullContext: [context, nextSource && `[Lời thoại ngay sau phần này]\n${nextSource}`].filter(Boolean).join("\n")
-    }, signal);
+    }, signal, (retryAfter) => onBatch(index + 1, batches.length, retryAfter));
 
     if (!response.ok || data.status !== "success") return { response, data };
     if (typeof data.translatedText !== "string" || !sameSubtitleStructure(batch.text, data.translatedText)) {

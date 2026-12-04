@@ -189,7 +189,16 @@ export function useTranslation({
         contentSafetyMode,
         enableTtsEmotionTags,
         enableStoryNarration
-      }, controller.signal, (part, total) => setSubtitleProgress(`Đang dịch phần ${part}/${total}…`));
+      }, controller.signal, (part, total, retryAfter) => {
+        if (retryAfter) {
+          const target = total > 1 ? `phần ${part}/${total}` : "yêu cầu";
+          const message = `OpenAI giới hạn tần suất. Đang chờ ${retryAfter} giây để thử lại ${target}…`;
+          setSubtitleProgress(message);
+          logApi("/api/translate", 429, message, "warn");
+        } else {
+          setSubtitleProgress(total > 1 ? `Đang dịch phần ${part}/${total}…` : "");
+        }
+      });
       if (abortControllerRef.current !== controller || controller.signal.aborted) return;
       const errText = String(data.error || "");
       const isDailyExhausted =
@@ -204,11 +213,13 @@ export function useTranslation({
         return;
       }
 
-      const isExhausted =
+      // OpenAI rate limits have already been handled for the failed request.
+      const isExhausted = data.code !== "OPENAI_RATE_LIMIT" && (
         response.status === 429 ||
         response.status === 503 ||
         data.code === "RESOURCE_EXHAUSTED" ||
-        data.code === "SERVER_OVERLOADED";
+        data.code === "SERVER_OVERLOADED"
+      );
 
       if (isExhausted) {
         logApi("/api/translate", response.status || 503, `Máy chủ AI bận/tải cao - Đang chuẩn bị thử lại sau ${data.retryAfter || 4}s`, "warn");

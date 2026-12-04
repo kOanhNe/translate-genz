@@ -10,6 +10,7 @@ import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkI
 import { ApiResponseFormatError, parseJsonResponse } from "../src/utils/safeJson";
 import { classifyGeminiFailure, GeminiModelsUnavailable } from "../src/geminiRetry";
 import { generateOpenAITranslation } from "../src/openaiTranslation";
+import { requestStudioTranslation } from "../src/services/translationClient";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -77,6 +78,45 @@ test("OpenAI refusal and exhausted billing do not look like retryable rate limit
     error: { code: "insufficient_quota" }
   }, { status: 429 }));
   await assert.rejects(generateOpenAITranslation(request), { status: 502, code: "OPENAI_QUOTA" });
+});
+
+test("OpenAI distinguishes exhausted credits and spending caps from transient 429s", async (t) => {
+  const request = { ...openAIRequest, signal: new AbortController().signal };
+  const provider = t.mock.method(globalThis, "fetch", async () => Response.json({
+    error: { type: "insufficient_quota", code: "credit_balance_exhausted" }
+  }, { status: 429 }));
+  await assert.rejects(generateOpenAITranslation(request), {
+    status: 502, code: "OPENAI_QUOTA", message: /Số dư OpenAI API đã hết/
+  });
+  for (const [code, message] of [
+    ["api_key_spend_limit_exceeded", /Khóa OpenAI/],
+    ["project_spend_limit_exceeded", /Dự án OpenAI/],
+    ["organization_spend_limit_exceeded", /Tổ chức OpenAI/],
+    ["organization_usage_limit_exceeded", /hạn mức sử dụng/]
+  ] as const) {
+    provider.mock.mockImplementationOnce(async () => Response.json({
+      error: { code, type: "insufficient_quota" }
+    }, { status: 429, headers: { "retry-after": "10" } }));
+    await assert.rejects(generateOpenAITranslation(request), { status: 502, code: "OPENAI_QUOTA", message, retryAfter: undefined });
+  }
+});
+
+test("OpenAI uses Retry-After and the reset time for an exhausted project token limit", async (t) => {
+  const request = { ...openAIRequest, signal: new AbortController().signal };
+  const headers = {
+    "x-ratelimit-remaining-requests": "20",
+    "x-ratelimit-remaining-project-tokens": "0",
+    "x-ratelimit-reset-requests": "6m0s",
+    "x-ratelimit-reset-project-tokens": "1m2s250ms"
+  };
+  const provider = t.mock.method(globalThis, "fetch", async () => Response.json({
+    error: { code: "rate_limit_exceeded" }
+  }, { status: 429, headers }));
+  await assert.rejects(generateOpenAITranslation(request), { status: 429, code: "OPENAI_RATE_LIMIT", retryAfter: 63 });
+  provider.mock.mockImplementationOnce(async () => Response.json({
+    error: { code: "slow_down" }
+  }, { status: 429, headers: { ...headers, "retry-after": "17" } }));
+  await assert.rejects(generateOpenAITranslation(request), { status: 429, code: "OPENAI_RATE_LIMIT", retryAfter: 17 });
 });
 
 test("grounds slang in the relevant line even when a serious scene is nearby", () => {
@@ -276,5 +316,59 @@ test("packs long subtitle requests separately with the original subtitle positio
   assert.deepEqual(planSubtitleChunks(readSubtitle(plan.batches[1].text).cues).map(({ groups }) => groups.map((group) => group.length)), [[2]]);
   assert.equal(plan.parts.join(""), source);
   assert.equal(source.includes(plan.parts[plan.batches[1].lines[1].index]), true);
+});
+
+const subtitleRequest = {
+  translationModel: "openai:gpt-6-luna" as const,
+  characterNames: [],
+  honorificTerms: [],
+  characterRelationships: [],
+  glossary: [],
+  recentCharacters: [],
+  includeInsights: false,
+  updateStoryMemory: false
+};
+
+test("a transient OpenAI limit retries only the failed subtitle batch and keeps the original timeline", async (t) => {
+  const firstBatch = Array.from({ length: 70 }, (_, index) =>
+    `${index + 1}\r\n00:00:01,000 --> 00:00:02,000\r\n她说完了。\r\n\r\n`
+  ).join("");
+  const source = "\uFEFF" + firstBatch + "71\r\n00:05:24,966 --> 00:05:27,66\r\n<i>绵绵今晚想陪谁？</i>\r\n";
+  const expected = source.replaceAll("她说完了。", "Nàng nói xong rồi.").replace("绵绵今晚想陪谁？", "Tối nay Miên Miên muốn ở bên ai?");
+  const requested: string[] = [];
+  const waits: [number, number, number][] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const { text } = JSON.parse(String(init.body));
+    requested.push(text);
+    if (requested.length === 2) {
+      return Response.json({ code: "OPENAI_RATE_LIMIT", retryAfter: 1 }, { status: 429 });
+    }
+    return Response.json({
+      status: "success",
+      translatedText: text.replaceAll("她说完了。", "Nàng nói xong rồi.").replace("绵绵今晚想陪谁？", "Tối nay Miên Miên muốn ở bên ai?")
+    });
+  });
+  const { data } = await requestStudioTranslation(
+    { ...subtitleRequest, text: source },
+    new AbortController().signal,
+    (part, total, delay) => { if (delay) waits.push([part, total, delay]); }
+  );
+  assert.equal(data.translatedText, expected);
+  assert.deepEqual(waits, [[2, 2, 1]]);
+  const [first, second] = subtitleRequests(source)!.batches;
+  assert.deepEqual(requested, [first.text, second.text, second.text]);
+});
+
+test("stopping during an OpenAI retry wait cancels the pending request", async (t) => {
+  const controller = new AbortController();
+  const provider = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ code: "OPENAI_RATE_LIMIT", retryAfter: 1 }, { status: 429 })
+  );
+  await assert.rejects(requestStudioTranslation(
+    { ...subtitleRequest, text: "我们再等等吧。" },
+    controller.signal,
+    (_part, _total, delay) => { if (delay) controller.abort(); }
+  ), { name: "AbortError" });
+  assert.equal(provider.mock.callCount(), 1);
 });
 
