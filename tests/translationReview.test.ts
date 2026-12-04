@@ -10,7 +10,7 @@ import { planSubtitleChunks, readSubtitle, sameSubtitleStructure, subtitleChunkI
 import { ApiResponseFormatError, parseJsonResponse } from "../src/utils/safeJson";
 import { classifyGeminiFailure, GeminiModelsUnavailable } from "../src/geminiRetry";
 import { generateOpenAITranslation } from "../src/openaiTranslation";
-import { requestStudioTranslation } from "../src/services/translationClient";
+import { requestStudioTranslation, TranslationApiError } from "../src/services/translationClient";
 
 const quantity = chineseVietnameseQuality.find(({ id }) => id === "quantity")!;
 
@@ -329,7 +329,7 @@ const subtitleRequest = {
   updateStoryMemory: false
 };
 
-test("a transient OpenAI limit retries only the failed subtitle batch and keeps the original timeline", async (t) => {
+test("a temporary API failure retries only the failed subtitle batch and keeps the original timeline", async (t) => {
   const firstBatch = Array.from({ length: 70 }, (_, index) =>
     `${index + 1}\r\n00:00:01,000 --> 00:00:02,000\r\n她说完了。\r\n\r\n`
   ).join("");
@@ -341,7 +341,7 @@ test("a transient OpenAI limit retries only the failed subtitle batch and keeps 
     const { text } = JSON.parse(String(init.body));
     requested.push(text);
     if (requested.length === 2) {
-      return Response.json({ code: "OPENAI_RATE_LIMIT", retryAfter: 1 }, { status: 429 });
+      return Response.json({ code: "OPENAI_RATE_LIMIT", httpStatus: 429, retryAfter: 1 });
     }
     return Response.json({
       status: "success",
@@ -351,7 +351,7 @@ test("a transient OpenAI limit retries only the failed subtitle batch and keeps 
   const { data } = await requestStudioTranslation(
     { ...subtitleRequest, text: source },
     new AbortController().signal,
-    (part, total, delay) => { if (delay) waits.push([part, total, delay]); }
+    (part, total, retry) => { if (retry) waits.push([part, total, retry.seconds]); }
   );
   assert.equal(data.translatedText, expected);
   assert.deepEqual(waits, [[2, 2, 1]]);
@@ -367,8 +367,35 @@ test("stopping during an OpenAI retry wait cancels the pending request", async (
   await assert.rejects(requestStudioTranslation(
     { ...subtitleRequest, text: "我们再等等吧。" },
     controller.signal,
-    (_part, _total, delay) => { if (delay) controller.abort(); }
+    (_part, _total, retry) => { if (retry) controller.abort(); }
   ), { name: "AbortError" });
   assert.equal(provider.mock.callCount(), 1);
+});
+
+test("a hosted preview preserves Gemini daily quota in a JSON response without retrying", async (t) => {
+  const error = "Gemini báo hết hạn ngạch ngày.";
+  const api = t.mock.method(globalThis, "fetch", async () => Response.json({
+    error, code: "GEMINI_DAILY_QUOTA", httpStatus: 429
+  }));
+  await assert.rejects(requestStudioTranslation(
+    { ...subtitleRequest, text: "我明天回来。", translationModel: "auto" },
+    new AbortController().signal,
+    () => {}
+  ), (failure) => failure instanceof TranslationApiError && failure.status === 429 && failure.message === error);
+  assert.equal(api.mock.callCount(), 1);
+});
+
+test("a second gateway HTML response keeps its actual status and reduced retry scope", async (t) => {
+  const api = t.mock.method(globalThis, "fetch", async () => new Response("<!doctype html><html>Preview unavailable</html>", {
+    status: 503, headers: { "content-type": "text/html", "retry-after": "1" }
+  }));
+  const waits: number[] = [];
+  await assert.rejects(requestStudioTranslation(
+    { ...subtitleRequest, text: "我明天回来。", translationModel: "auto" },
+    new AbortController().signal,
+    (_part, _total, retry) => { if (retry) waits.push(retry.seconds); }
+  ), { status: 503, message: /API trả về trang HTML \(HTTP 503\)/ });
+  assert.deepEqual(waits, [1]);
+  assert.equal(api.mock.callCount(), 2);
 });
 

@@ -395,8 +395,6 @@ export default function App() {
     subtitleProgress,
     translateError,
     setTranslateError,
-    isQuotaExhausted,
-    retryCountdown,
     detectedCharacters,
     setDetectedCharacters,
     detectedHonorifics,
@@ -406,7 +404,6 @@ export default function App() {
     detectedTerms,
     setDetectedTerms,
     handleTranslate,
-    handleImmediateRetry,
     handleStopTranslate,
     resetTranslation
   } = useTranslation({
@@ -442,7 +439,7 @@ export default function App() {
   }, [activeStoryId, resetTranslation]);
 
   const handleTranslateClick = useCallback(() => {
-    if (isStorageLoaded && activeTab === "translate") handleTranslate({ forceRetry: true });
+    if (isStorageLoaded && activeTab === "translate") handleTranslate();
   }, [handleTranslate, isStorageLoaded, activeTab]);
 
   const handleOpenShortcutsModal = useCallback(() => {
@@ -530,11 +527,8 @@ export default function App() {
             subtitleProgress={subtitleProgress}
             translateError={translateError}
             setTranslateError={setTranslateError}
-            isQuotaExhausted={isQuotaExhausted}
-            retryCountdown={retryCountdown}
             onTranslate={handleTranslateClick}
             onStopTranslate={handleStopTranslate}
-            onImmediateRetry={handleImmediateRetry}
             humanMode={humanMode}
             setHumanMode={setHumanMode}
             trendIntensity={trendIntensity}

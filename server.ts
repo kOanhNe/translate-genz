@@ -1051,6 +1051,15 @@ const SHARED_DETECTION_SCHEMA_PROPERTIES = {
 app.post("/api/translate", async (req, res) => {
   const controller = new AbortController();
   const { signal } = controller;
+  const { translationModel: modelSelection = "auto" } = req.body || {};
+  function sendError(status: number, details: { error: string; code?: string; retryAfter?: number }) {
+    // Some hosted previews replace non-2xx responses with their own error pages.
+    if (req.get("X-Translation-Client") === "studio") {
+      return res.set("Cache-Control", "no-store").json({ ...details, httpStatus: status });
+    }
+    if (details.retryAfter) res.set("Retry-After", String(details.retryAfter));
+    return res.status(status).json(details);
+  }
   res.once("close", () => {
     if (!res.writableEnded) controller.abort();
   });
@@ -1061,7 +1070,6 @@ app.post("/api/translate", async (req, res) => {
       sourceLang = "zh",
       targetLang = "vi",
       style = "genz",
-      translationModel = "auto",
       novelGenre,
       novelPronoun,
       characterNames,
@@ -1089,15 +1097,15 @@ app.post("/api/translate", async (req, res) => {
     const dynamicTemp = allowsTrends(style) ? 0.72 : 0.3;
 
     if (!text || typeof text !== "string" || !text.trim()) {
-      return res.status(400).json({ error: "Văn bản không được để trống" });
+      return sendError(400, { error: "Văn bản không được để trống." });
     }
 
     if (!GEMINI_API_KEY && !OPENAI_MODELS.length) {
-      return res.status(502).json({ error: "Chưa cấu hình GEMINI_API_KEY hoặc OPENAI_API_KEY trên máy chủ." });
+      return sendError(502, { error: "Chưa cấu hình GEMINI_API_KEY hoặc OPENAI_API_KEY trên máy chủ." });
     }
-    const modelOption = TRANSLATION_MODEL_OPTIONS.find(({ value }) => value === translationModel);
+    const modelOption = TRANSLATION_MODEL_OPTIONS.find(({ value }) => value === modelSelection);
     if (!modelOption) {
-      return res.status(400).json({ error: "Mô hình dịch đã chọn chưa được cấu hình trên máy chủ." });
+      return sendError(400, { error: "Mô hình dịch đã chọn chưa được cấu hình trên máy chủ." });
     }
     const modelChoice = modelOption.value;
 
@@ -1154,6 +1162,7 @@ app.post("/api/translate", async (req, res) => {
         } catch (error) {
           if (!backupModel || !(error instanceof GeminiModelsUnavailable) || (error.status !== 429 && error.status !== 503)) throw error;
           openAIModel = backupModel;
+          console.info(`[Translation API] Gemini ${error.code}. Switching to OpenAI ${backupModel}.`);
         }
       }
 
@@ -1393,7 +1402,7 @@ app.post("/api/translate", async (req, res) => {
       const chunks = planSubtitleChunks(cues);
 
       if (!chunks.length) {
-        return res.status(400).json({ error: "Không tìm thấy lời thoại trong phụ đề." });
+        return sendError(400, { error: "Không tìm thấy lời thoại trong phụ đề." });
       } else {
         const totalChunks = chunks.length;
         const explanations: string[] = [];
@@ -1463,7 +1472,7 @@ app.post("/api/translate", async (req, res) => {
           }
 
           if (resMap.size !== chunkLines.length) {
-            return res.status(502).json({ error: `Mô hình trả thiếu lời thoại ở phần ${i + 1}/${totalChunks}. Hãy thử dịch lại.` });
+            return sendError(502, { error: `Mô hình trả thiếu lời thoại ở phần ${i + 1}/${totalChunks}. Hãy thử dịch lại.` });
           }
 
           const translatedLines = prompt.lines.map(({ text: source, ...line }) => ({ ...line, source }));
@@ -1649,7 +1658,7 @@ app.post("/api/translate", async (req, res) => {
 
     signal.throwIfAborted();
     if (typeof finalTranslatedText !== "string" || !finalTranslatedText.trim()) {
-      return res.status(502).json({ error: "Mô hình trả về bản dịch trống. Hãy thử dịch lại." });
+      return sendError(502, { error: "Mô hình trả về bản dịch trống. Hãy thử dịch lại." });
     }
     if (!includeInsights || untranslatedLineCount) {
       finalExplanation = "";
@@ -1674,13 +1683,22 @@ app.post("/api/translate", async (req, res) => {
 
   } catch (error: any) {
     if (signal.aborted) return;
-    if (error instanceof TranslationOutputError) return res.status(502).json({ error: error.message });
-    if (error instanceof GeminiModelsUnavailable || error instanceof OpenAITranslationError) {
-      if (error.retryAfter) res.set("Retry-After", String(error.retryAfter));
-      return res.status(error.status).json({ error: error.message, code: error.code, retryAfter: error.retryAfter });
+    if (error instanceof TranslationOutputError) return sendError(502, { error: error.message });
+    if (error instanceof GeminiModelsUnavailable) {
+      const needsBackupKey = modelSelection === "auto" && !OPENAI_API_KEY && (error.status === 429 || error.status === 503);
+      const message = needsBackupKey
+        ? error.message + " Thêm OPENAI_API_KEY vào Secrets của máy chủ để bật OpenAI dự phòng."
+        : error.message;
+      return sendError(error.status, { error: message, code: error.code, retryAfter: error.retryAfter });
+    }
+    if (error instanceof OpenAITranslationError) {
+      const message = modelSelection === "auto" && GEMINI_API_KEY
+        ? `Gemini đang gặp sự cố. ${error.message}`
+        : error.message;
+      return sendError(error.status, { error: message, code: error.code, retryAfter: error.retryAfter });
     }
     console.error("Lỗi dịch thuật:", error);
-    res.status(500).json({ error: formatAiErrorMessage(error), code: "GENERAL_ERROR" });
+    sendError(500, { error: formatAiErrorMessage(error), code: "GENERAL_ERROR" });
   }
 });
 

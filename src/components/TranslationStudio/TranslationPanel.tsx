@@ -45,11 +45,8 @@ interface TranslationPanelProps extends Omit<CharacterMemoryProps, "sheet" | "on
   subtitleProgress: string;
   translateError: string;
   setTranslateError: (error: string) => void;
-  isQuotaExhausted: boolean;
-  retryCountdown: number;
   onTranslate: () => void;
   onStopTranslate: () => void;
-  onImmediateRetry: () => void;
   includeInsights: boolean;
   setIncludeInsights: (include: boolean) => void;
   humanMode: boolean;
@@ -71,8 +68,8 @@ export function TranslationPanel({
   activeTab, setActiveTab, ready, storySaveStatus, onRetryStorySave, sourceText, setSourceText, translationStyle, setTranslationStyle,
   translationModel, setTranslationModel, modelOptions, translationModels,
   translatedText, setTranslatedText, translationExplanation, setTranslationExplanation, storyInsight, setStoryInsight,
-  translateLoading, subtitleProgress, translateError, setTranslateError, isQuotaExhausted, retryCountdown,
-  onTranslate, onStopTranslate, onImmediateRetry, includeInsights, setIncludeInsights,
+  translateLoading, subtitleProgress, translateError, setTranslateError,
+  onTranslate, onStopTranslate, includeInsights, setIncludeInsights,
   humanMode, setHumanMode, trendIntensity, setTrendIntensity, emotionalIntensity, setEmotionalIntensity,
   contentSafetyMode, setContentSafetyMode, enableTtsEmotionTags, setEnableTtsEmotionTags, enableStoryNarration,
   setEnableStoryNarration, sourceTextareaRef, ...memory
@@ -235,8 +232,7 @@ export function TranslationPanel({
                   <div className="editor-text result-empty" role="status">
                     <div>
                       {translateLoading && <LoaderCircle className="animate-spin" size={19} />}
-                      {isQuotaExhausted ? `Đang chờ thử lại sau ${retryCountdown}s` :
-                        translateLoading ? subtitleProgress || "Đang dịch sang tiếng Việt…" : "Bản dịch sẽ xuất hiện ở đây"}
+                      {translateLoading ? subtitleProgress || "Đang dịch sang tiếng Việt…" : "Bản dịch sẽ xuất hiện ở đây"}
                     </div>
                   </div>
                 )}
@@ -307,16 +303,14 @@ export function TranslationPanel({
                     Dịch sang tiếng Việt <ArrowRight size={18} />
                   </button>
                 )}
-                {isQuotaExhausted ? (
-                  <button type="button" className="quiet-button" onClick={onImmediateRetry}><RotateCcw size={14} /> Thử lại ngay</button>
-                ) : <kbd>{translateLoading ? "Esc" : "Ctrl + Enter"}</kbd>}
+                <kbd>{translateLoading ? "Esc" : "Ctrl + Enter"}</kbd>
               </div>
             </div>
             {(translateError || clipboardStatus) && (
               <div className="editor-message" role={translateError ? "alert" : "status"}>
                 {translateError || clipboardStatus}
                 {translateError && sourceHasText && !translateLoading && (
-                  <button type="button" className="quiet-button" onClick={onImmediateRetry}><RotateCcw size={14} /> Thử lại</button>
+                  <button type="button" className="quiet-button" onClick={onTranslate}><RotateCcw size={14} /> Thử lại</button>
                 )}
               </div>
             )}

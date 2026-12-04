@@ -1,5 +1,6 @@
 import type { Schema } from "@google/genai";
 import { TranslationOutputError } from "./translationReview";
+import { retryAfterSeconds } from "./utils/safeJson";
 
 const DEFAULT_MODELS = ["gpt-6-luna", "gpt-6.2-sol"];
 
@@ -65,14 +66,8 @@ function resetSeconds(value: string) {
 
 function retryDelay(response: Response): number | undefined {
   const { headers } = response;
-  const retryAfter = headers.get("retry-after")?.trim();
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-    const delay = Number.isFinite(seconds) ? seconds : (Date.parse(retryAfter) - Date.now()) / 1000;
-    if (Number.isFinite(delay) && delay >= 0) return Math.max(1, Math.ceil(delay));
-  }
-
-  if (response.status !== 429) return;
+  const hint = retryAfterSeconds(response);
+  if (hint || response.status !== 429) return hint;
   const limits = ["requests", "tokens", "project-tokens"].map((kind) => ({
     remaining: headers.get(`x-ratelimit-remaining-${kind}`)?.trim(),
     reset: resetSeconds(headers.get(`x-ratelimit-reset-${kind}`)?.trim() || "")
@@ -159,7 +154,11 @@ export async function generateOpenAITranslation({
     throw new OpenAITranslationError("Máy chủ tạm thời chưa kết nối được với OpenAI.", 503, "OPENAI_NETWORK_ERROR", 5);
   }
   signal.throwIfAborted();
-  if (!response.ok) throw openAIRequestError(response, data);
+  if (!response.ok) {
+    const error = openAIRequestError(response, data);
+    console.info(`[OpenAI API] ${model}: HTTP ${response.status} (${error.code}).`);
+    throw error;
+  }
 
   const content = Array.isArray(data?.output)
     ? data.output.flatMap((item) => item?.type === "message" && Array.isArray(item.content) ? item.content : [])

@@ -14,6 +14,14 @@ export class ApiResponseFormatError extends Error {
   }
 }
 
+export function retryAfterSeconds(response: Response): number | undefined {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value) return;
+  const numeric = Number(value);
+  const seconds = Number.isFinite(numeric) ? numeric : (Date.parse(value) - Date.now()) / 1000;
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.max(1, Math.ceil(seconds));
+}
+
 export async function parseJsonResponse<T extends object = Record<string, unknown>>(response: Response): Promise<T> {
   const rawText = await response.text();
   const trimmed = rawText.trim();
@@ -22,29 +30,21 @@ export async function parseJsonResponse<T extends object = Record<string, unknow
     contentType.includes("text/html") ||
     trimmed.startsWith("<!") ||
     trimmed.toLowerCase().startsWith("<html");
+  const status = response.status;
+  const retryable = [0, 408, 429, 500, 502, 503, 504].includes(status) || status >= 520;
+  const options = { status, retryable, retryAfter: retryable ? retryAfterSeconds(response) ?? 5 : undefined };
 
   if (!trimmed) {
-    const retryable = response.status === 502 || response.status === 503 || response.status === 504 || response.status === 429 || response.status === 0;
     throw new ApiResponseFormatError(
-      retryable
-        ? `Máy chủ tạm thời không phản hồi (HTTP ${response.status || "timeout"}). Đang tự động thử lại...`
-        : `Máy chủ trả về phản hồi trống (HTTP ${response.status}). Vui lòng thử lại.`,
-      { status: response.status, retryable, retryAfter: retryable ? 4 : undefined }
+      `API trả về phản hồi trống (HTTP ${status}).`,
+      options
     );
   }
 
   if (looksLikeHtml) {
-    const isTransientGateway =
-      response.status === 429 ||
-      response.status === 502 ||
-      response.status === 503 ||
-      response.status === 504 ||
-      response.status >= 520;
     throw new ApiResponseFormatError(
-      isTransientGateway
-        ? `Máy chủ đang quá tải hoặc phản hồi chậm (HTTP ${response.status}). Hệ thống sẽ tự động thử lại sau giây lát.`
-        : `Máy chủ trả về trang HTML thay vì dữ liệu JSON (HTTP ${response.status}). Có thể phiên kết nối vừa hết hạn hoặc máy chủ đang khởi động lại — vui lòng tải lại trang (F5) rồi thử lại.`,
-      { status: response.status, retryable: isTransientGateway, retryAfter: isTransientGateway ? 5 : undefined, html: true }
+      `API trả về trang HTML (HTTP ${status}).`,
+      { ...options, html: true }
     );
   }
 
@@ -54,11 +54,8 @@ export async function parseJsonResponse<T extends object = Record<string, unknow
   } catch {
     // Handled with other invalid API responses below.
   }
-  const retryable = response.status >= 500 || response.status === 429;
   throw new ApiResponseFormatError(
-    retryable
-      ? `Máy chủ phản hồi gián đoạn (HTTP ${response.status}). Đang tự động thử lại...`
-      : `Không đọc được dữ liệu phản hồi từ máy chủ (HTTP ${response.status}). Vui lòng thử lại.`,
-    { status: response.status, retryable, retryAfter: retryable ? 4 : undefined }
+    `API trả về phản hồi không hợp lệ (HTTP ${status}).`,
+    options
   );
 }

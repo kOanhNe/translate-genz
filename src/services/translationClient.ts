@@ -5,7 +5,7 @@ import {
   type TranslationModelChoice, type TranslationModelOption, type TranslationModelUsed
 } from "../types";
 import type { DetectedTranslationMemory } from "../translationMemory";
-import { ApiResponseFormatError, parseJsonResponse } from "../utils/safeJson";
+import { ApiResponseFormatError, parseJsonResponse, retryAfterSeconds } from "../utils/safeJson";
 
 interface TranslationRequest extends Record<string, unknown> {
   text: string;
@@ -19,10 +19,39 @@ interface TranslationRequest extends Record<string, unknown> {
   updateStoryMemory: boolean;
 }
 
-type ApiTranslation = TranslateResponse & { error?: string; code?: string; retryAfter?: number; cached?: boolean };
+type ApiTranslation = TranslateResponse & {
+  error?: string;
+  code?: string;
+  retryAfter?: number;
+  cached?: boolean;
+  httpStatus?: number;
+};
 
-const MAX_OPENAI_RETRIES_PER_REQUEST = 2;
-const MAX_OPENAI_RETRY_WAIT_SECONDS = 120;
+const MAX_RETRY_WAIT_SECONDS = 120;
+
+export class TranslationApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly retryAfter?: number
+  ) {
+    super(message);
+  }
+
+  get retryable() {
+    if (this.code === "GEMINI_DAILY_QUOTA" || this.code === "OPENAI_QUOTA" ||
+        /1,500 lượt\/ngày|hết lượt\/ngày|hết giới hạn 1,500/u.test(this.message)) return false;
+    return [408, 429, 503, 504].includes(this.status) ||
+      this.code === "RESOURCE_EXHAUSTED" || this.code === "SERVER_OVERLOADED";
+  }
+}
+
+interface TranslationRetry {
+  seconds: number;
+  status: number;
+  message: string;
+}
 
 export async function loadTranslationModels(signal: AbortSignal): Promise<TranslationModelOption[]> {
   const response = await fetch("/api/translation/models", {
@@ -49,23 +78,50 @@ async function hasTranslationBackend(signal: AbortSignal): Promise<boolean> {
 }
 
 async function postTranslation(body: TranslationRequest, signal: AbortSignal) {
-  const response = await fetch("/api/translate", {
-    method: "POST",
-    signal,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body)
-  });
   try {
-    return { response, data: await parseJsonResponse<ApiTranslation>(response) };
+    const response = await fetch("/api/translate", {
+      method: "POST",
+      signal,
+      credentials: "same-origin",
+      redirect: "manual",
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Translation-Client": "studio" },
+      body: JSON.stringify(body)
+    });
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      throw new ApiResponseFormatError(
+        "API dịch bị chuyển hướng. Hãy mở lại trang xem trước và đăng nhập nếu được yêu cầu.",
+        { status: response.status, retryable: false }
+      );
+    }
+    const data = await parseJsonResponse<ApiTranslation>(response);
+    const reportedStatus = data.httpStatus;
+    const status = response.ok && Number.isInteger(reportedStatus) && reportedStatus >= 400 && reportedStatus < 600
+      ? reportedStatus
+      : response.status;
+    if (!response.ok || status >= 400 || data.status !== "success") {
+      const message = typeof data.error === "string" && data.error.trim()
+        ? data.error
+        : `API chưa trả được bản dịch (HTTP ${status}).`;
+      throw new TranslationApiError(message, status, data.code, data.retryAfter ?? retryAfterSeconds(response));
+    }
+    return { response, data };
   } catch (error) {
-    if (!(error instanceof ApiResponseFormatError) || !error.html || error.status !== 200) throw error;
-    if (await hasTranslationBackend(signal)) {
-      throw new ApiResponseFormatError("Kết nối dịch bị gián đoạn mặc dù backend vẫn phản hồi. Đang thử lại sau giây lát.", {
-        status: 502, retryable: true, retryAfter: 5
+    signal.throwIfAborted();
+    if (error instanceof TypeError) {
+      throw new ApiResponseFormatError("Kết nối với máy chủ dịch bị gián đoạn.", {
+        status: 0, retryable: true, retryAfter: 5
       });
     }
-    throw new Error("Trang hiện tại trả giao diện HTML cho API dịch. Mở lại bản chạy có backend hoặc khởi động dự án bằng npm run dev.");
+    if (!(error instanceof ApiResponseFormatError) || !error.html || error.status !== 200) throw error;
+    if (await hasTranslationBackend(signal)) {
+      throw new ApiResponseFormatError("API dịch trả HTML (HTTP 200) dù máy chủ vẫn phản hồi kiểm tra kết nối.", {
+        status: 200, retryable: true, retryAfter: 5, html: true
+      });
+    }
+    throw new ApiResponseFormatError(
+      "API dịch trả HTML (HTTP 200) và không xác nhận được máy chủ dịch. Hãy mở lại bản xem trước.",
+      { status: 200, retryable: false, html: true }
+    );
   }
 }
 
@@ -87,35 +143,39 @@ function waitForRetry(seconds: number, signal: AbortSignal): Promise<void> {
 async function requestTranslation(
   body: TranslationRequest,
   signal: AbortSignal,
-  onProgress: (retryAfter?: number) => void
+  onProgress: (retry?: TranslationRetry) => void
 ) {
   let waitedSeconds = 0;
   for (let retries = 0; ; retries++) {
     signal.throwIfAborted();
     onProgress();
-    const result = await postTranslation(body, signal);
-    if (result.response.status !== 429 || result.data.code !== "OPENAI_RATE_LIMIT" ||
-        retries >= MAX_OPENAI_RETRIES_PER_REQUEST) return result;
+    try {
+      return await postTranslation(body, signal);
+    } catch (error) {
+      if (!(error instanceof TranslationApiError || error instanceof ApiResponseFormatError) || !error.retryable) throw error;
+      const openAIRateLimit = error instanceof TranslationApiError && error.code === "OPENAI_RATE_LIMIT";
+      if (retries >= (openAIRateLimit ? 2 : 1)) throw error;
 
-    const hint = result.data.retryAfter;
-    const delay = typeof hint === "number" && Number.isFinite(hint) && hint > 0
-      ? Math.ceil(hint)
-      : Math.ceil(20 * 2 ** retries + Math.random());
-    if (waitedSeconds + delay > MAX_OPENAI_RETRY_WAIT_SECONDS) return result;
+      const hint = error.retryAfter;
+      const delay = typeof hint === "number" && Number.isFinite(hint) && hint > 0
+        ? Math.ceil(hint)
+        : openAIRateLimit ? Math.ceil(20 * 2 ** retries + Math.random()) : 5;
+      if (waitedSeconds + delay > MAX_RETRY_WAIT_SECONDS) throw error;
 
-    waitedSeconds += delay;
-    onProgress(delay);
-    await waitForRetry(delay, signal);
+      waitedSeconds += delay;
+      onProgress({ seconds: delay, status: error.status, message: error.message });
+      await waitForRetry(delay, signal);
+    }
   }
 }
 
 export async function requestStudioTranslation(
   request: TranslationRequest,
   signal: AbortSignal,
-  onBatch: (part: number, total: number, retryAfter?: number) => void
+  onBatch: (part: number, total: number, retry?: TranslationRetry) => void
 ) {
   const plan = subtitleRequests(request.text);
-  if (!plan) return requestTranslation(request, signal, (retryAfter) => onBatch(1, 1, retryAfter));
+  if (!plan) return requestTranslation(request, signal, (retry) => onBatch(1, 1, retry));
 
   const { parts, batches } = plan;
   let context = "";
@@ -142,9 +202,8 @@ export async function requestStudioTranslation(
       includeInsights: final && request.includeInsights,
       updateStoryMemory: final && request.updateStoryMemory,
       fullContext: [context, nextSource && `[Lời thoại ngay sau phần này]\n${nextSource}`].filter(Boolean).join("\n")
-    }, signal, (retryAfter) => onBatch(index + 1, batches.length, retryAfter));
+    }, signal, (retry) => onBatch(index + 1, batches.length, retry));
 
-    if (!response.ok || data.status !== "success") return { response, data };
     if (typeof data.translatedText !== "string" || !sameSubtitleStructure(batch.text, data.translatedText)) {
       throw new Error(`Phụ đề phần ${index + 1}/${batches.length} bị đổi bố cục. Hãy thử dịch lại.`);
     }
